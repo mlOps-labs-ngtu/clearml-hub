@@ -16,7 +16,7 @@
 - HAProxy/lego НЕ делать (фаза 3). Домены в этот план не вводятся как рабочие значения.
 - `gpu-agent.docker-compose.yaml` НЕ менять (всё env-дривенное).
 - mongo-express публикуется только на `127.0.0.1:8082` (решение владельца: SSH-туннель).
-- Именованные тома: `mongo_db`, `mongo_config`, `redis_data`, `elastic_data`, `elastic_logs`, `clearml_logs`, `clearml_config`, `rustfs_data`. Биндами остаются только: `nginx/clearml.conf.template`, `agent-svc.conf`/`agent.conf`, `/var/run/docker.sock`, `/opt/clearml/agent`.
+- Именованные тома: `mongo_db`, `mongo_config`, `redis_data`, `elastic_data`, `elastic_logs`, `clearml_logs`, `clearml_config`, `rustfs_data`. Биндами остаются только: `nginx/clearml.conf.template`, `agent-svc.conf`/`agent.conf`, `/var/run/docker.sock`, `/opt/clearml/agent`, `clearml/config/apiserver.conf` (файловый бинд — редактируемый секрет с bcrypt-хэшами fixed_users, решение владельца).
 - URL через `${CLEARML_BASE_URL}`; значение по умолчанию в example.env — ТЕКУЩЕЕ `http://10.55.121.15:8443` (переключение на `https://clearml.lenowmain.ru` — фаза 3, когда есть DNS+HAProxy+сертификат). Рендер не должен измениться до фазы 3.
 - Версии образов не менять.
 - Секреты (RUSTFS_ACCESS_KEY/SECRET_KEY, сервисные креды fileserver) — только через `.env` (example.env — с пустыми значениями и комментариями).
@@ -29,6 +29,7 @@
 3. Гонка старта: шлюз с `ensure_bucket=true` стартует раньше RustFS → crash-loop (лечится `restart: unless-stopped`, но smoke обязан подтвердить успешный первый старт). Тест: Task 4 (полный прогон на свежем стеке).
 4. Сервисные креды fileserver для холодных токенов: `S3GW_SERVICE_USER_KEY/SECRET` пусты → валидация через apiserver не пройдёт → скачивание с не-закэшированным токеном сломается (браузерная кука работает только при настроенных кредах или тёплом redis-кэше). Тест: Task 4 (негативная проверка холодного токена ожидает 401/500, НЕ 200 — фиксируем поведение) + Task 5 (шаг извлечения кредов с боевого хоста).
 5. Параметризация URL не должна изменить рендер compose ни на байт (до фазы 3 доступ работает как сейчас). Тест: Task 1 (grep рендера против текущих значений).
+6. Файловый бинд `clearml/config/apiserver.conf`: на свежем хосте docker создаст каталог вместо файла → apiserver упадёт. Решение: Step 1b Task 2 (минимальный локальный конфиг до первого `up`). На боевом хосте файл существует (bcrypt-хэши) — бинд read-only, секрет не попадает в именованные тома и не коммитится (.gitignore `clearml/`).
 
 ---
 
@@ -91,7 +92,7 @@ git commit -m "feat(compose): параметризация URL через CLEARM
 | Сервис | Было | Стало |
 |---|---|---|
 | apiserver | `./clearml/logs:/var/log/clearml` | `clearml_logs:/var/log/clearml` |
-| apiserver | `./clearml/config:/opt/clearml/config` | `clearml_config:/opt/clearml/config` |
+| apiserver | `./clearml/config:/opt/clearml/config` | `clearml_config:/opt/clearml/config` + ДОБАВИТЬ файловый бинд `./clearml/config/apiserver.conf:/opt/clearml/config/apiserver.conf:ro` (редактируемый секрет — bcrypt-хэши fixed_users; в том не закапываем, см. Global Constraints) |
 | apiserver | `./clearml/data/fileserver:/mnt/fileserver` | УДАЛИТЬ строку (том появится в Task 3 у шлюза не нужен; apiserver не должен иметь доступ к данным) |
 | elasticsearch | `./clearml/data/elastic_7:/usr/share/elasticsearch/data` | `elastic_data:/usr/share/elasticsearch/data` |
 | elasticsearch | `./elastic_logs:/usr/share/elasticsearch/logs` | `elastic_logs:/usr/share/elasticsearch/logs` |
@@ -119,6 +120,27 @@ volumes:
 ```
 
 (`rustfs_data` объявляется сразу — будет использован в Task 3.)
+
+- [ ] **Step 1b: `.gitignore` + локальный apiserver.conf для свежего старта**
+
+Добавить в `.gitignore` (сейчас там только `.env`):
+
+```
+clearml/
+elastic_logs/
+```
+
+ВАЖНО (fresh start): на свежем хосте `./clearml/` не существует — docker для бинд-источника `./clearml/config/apiserver.conf` создаст КАТАЛОГ, и apiserver упадёт на парсинге. Поэтому до первого `up` создать минимальный локальный файл (в git не попадает — zakryt .gitignore-паттерном `clearml/`; на боевом хосте остаётся файл владельца с bcrypt-хэшами):
+
+```
+auth {
+    fixed_users {
+        enabled: false
+    }
+}
+```
+
+Примечание: apiserver мёржит внешний конфиг поверх дефолтов из образа (`apiserver/config/default/`); каталог `/opt/clearml/config` — тот же, что и у сгенерированного `server.conf` (сервисные креды) — он живёт в именованном томе `clearml_config`.
 
 - [ ] **Step 2: Проверка рендера**
 
@@ -279,7 +301,7 @@ git commit -m "test(compose): smoke-проверка nginx→gateway→rustfs (u
 1. **Предусловия**: версия compose с фазами 1–2; место на диске под копию старых данных; время простоя.
 2. **Останов стека**: `docker compose down` (БЕЗ `-v`!).
 3. **Извлечение сервисных кредов fileserver** (если на хосте был рабочий стек с auth): `docker compose run --rm apiserver cat /opt/clearml/config/server.conf | grep -A3 'fileserver:'` → подставить в `.env` как `CLEARML_FILESERVER_SERVICE_KEY/SECRET`. (Если кредлы не найдены — зафиксировать выбор: либо сгенерировать и прописать в apiserver через UI/БД, либо `S3GW_AUTH_ENABLED=false` как временная мера с осознанием риск-профиля: файлы становятся доступны без токена всем, кто видит URL.)
-4. **Миграция БД** (для каждого тома): `docker run --rm -v <абс-путь-старого-бинда>:/src:ro -v <проект>_<том>:/dst alpine sh -c "cp -a /src/. /dst/"`, где `<проект>` = имя каталога (например `clearml-hub`), тома: `mongo_db` ← `clearml/data/mongo_4/db`, `mongo_config` ← `clearml/data/mongo_4/configdb`, `redis_data` ← `clearml/data/redis`, `elastic_data` ← `clearml/data/elastic_7` (после копирования: `docker run --rm -v clearml-hub_elastic_data:/data alpine chown -R 1000:0 /data` — elasticsearch требует uid 1000). Альтернатива «начисто»: пропустить шаг (данные БД не переносятся).
+4. **Миграция БД** (для каждого тома): `docker run --rm -v <абс-путь-старого-бинда>:/src:ro -v <проект>_<том>:/dst alpine sh -c "cp -a /src/. /dst/"`, где `<проект>` = имя каталога (например `clearml-hub`), тома: `mongo_db` ← `clearml/data/mongo_4/db`, `mongo_config` ← `clearml/data/mongo_4/configdb`, `redis_data` ← `clearml/data/redis`, `elastic_data` ← `clearml/data/elastic_7` (после копирования: `docker run --rm -v clearml-hub_elastic_data:/data alpine chown -R 1000:0 /data` — elasticsearch требует uid 1000). Альтернатива «начисто»: пропустить шаг (данные БД не переносятся). **ОБЯЗАТЕЛЬНО при миграции БД**: также скопировать старый `clearml/config/server.conf` (сгенерированные сервисные креды) в том `clearml_config` (`-v <абс-путь>/clearml/config/server.conf:/dst/server.conf`), иначе apiserver сгенерирует НОВЫЕ сервисные креды — в этом случае повторить шаг 3 (извлечение кредов для шлюза) и перепрогнать smoke-тест.
 5. **Миграция артефактов** (опционально, решение владельца — перенос или начисто): поднять только rustfs (`docker compose up -d rustfs`), затем через временный контейнер mc: `docker run --rm --network <проект>_backend -e MC_HOST_local="http://${RUSTFS_ACCESS_KEY}:${RUSTFS_SECRET_KEY}@rustfs:9000" -v <абс-путь>/clearml/data/fileserver:/src:ro minio/mc mc mirror --overwrite /src local/<bucket>`; проверка: `mc ls --recursive local/<bucket> | wc -l` против `find clearml/data/fileserver -type f | wc -l`.
 6. **Старт нового стека**: `docker compose up -d --build`; проверка `docker compose ps`; запуск `bash scripts/smoke-test.sh`.
 7. **Проверка приложения**: вход в UI, список задач/экспериментов на месте (если БД мигрировала), открытие артефактов (если мигрировали).
