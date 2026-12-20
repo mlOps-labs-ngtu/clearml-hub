@@ -1,1 +1,3 @@
 .env
+clearml/
+elastic_logs/
