@@ -96,7 +96,7 @@ services:
     networks:
       - backend
     ports:
-      - "8082:8081" # Админка будет доступна на порту 8082 вашего сервера
+      - "127.0.0.1:8082:8081" # Админка только на localhost (доступ через SSH-туннель)
     environment:
       # Указываем имя контейнера вашей базы данных внутри сети docker
       ME_CONFIG_MONGODB_SERVER: mongo
@@ -128,10 +128,10 @@ services:
       NGINX_FILESERVER_ADDRESS: http://fileserver:8081
       # Правки configuration.json веб-приложения (значения парсятся как JSON):
       # нужно для нормального отображения ссылок на артефакты, датасеты
-      WEBSERVER__apiBaseUrl: '"http://10.55.121.15:8443/api"'
-      WEBSERVER__filesBaseUrl: '"http://10.55.121.15:8443/files"'
+      WEBSERVER__apiBaseUrl: '"${CLEARML_BASE_URL}/api"'
+      WEBSERVER__filesBaseUrl: '"${CLEARML_BASE_URL}/files"'
       WEBSERVER__features__hideUpgradeBanner: "true"
-      WEBSERVER__displayedServerUrls: '{"apiServer":"http://10.55.121.15:8443/api","filesServer":"http://10.55.121.15:8443/files"}'
+      WEBSERVER__displayedServerUrls: '{"apiServer":"${CLEARML_BASE_URL}/api","filesServer":"${CLEARML_BASE_URL}/files"}'
 
     restart: unless-stopped
     depends_on:
