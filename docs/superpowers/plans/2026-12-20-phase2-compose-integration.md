@@ -144,8 +144,8 @@ auth {
 
 - [ ] **Step 2: Проверка рендера**
 
-Run: `cd /home/lenow/actual_project/mlOps_labs/clearml-hub && docker compose --env-file example.env config -q && docker compose --env-file example.env config | grep -c '\./clearml/data'`
-Expected: `config -q` без ошибок; grep-count = 0 (единственный оставшийся бинд данных — у сервиса fileserver, который удаляется в Task 3; если fileserver ещё монтирует ./clearml/data — это ок, он удаляется целиком в Task 3; проверить: `docker compose --env-file example.env config | grep '\./clearml' | sort -u` показывает только nginx-template, agent-conf, /opt/clearml/agent и fileserver-строки).
+Run: `cd /home/lenow/actual_project/mlOps_labs/clearml-hub && docker compose --env-file example.env config -q && docker compose --env-file example.env config | grep '\./clearml/data' | sort -u`
+Expected: `config -q` без ошибок; grep показывает ТОЛЬКО строку fileserver-сервиса (`./clearml/data/fileserver:/mnt/fileserver`) — она удаляется целиком в Task 3. Любая другая строка `./clearml/data` = дефект. Полный контроль: `docker compose --env-file example.env config | grep '\./clearml' | sort -u` показывает только nginx-template, agent-conf, /opt/clearml/agent и fileserver-строки.
 
 - [ ] **Step 3: Commit**
 
