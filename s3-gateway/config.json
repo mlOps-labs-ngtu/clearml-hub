@@ -1,0 +1,33 @@
+{
+  "s3": {
+    "endpoint_url": "",
+    "bucket": "clearml",
+    "region": "us-east-1",
+    "path_style": true,
+    "ensure_bucket": true
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8081
+  },
+  "upload": {
+    "max_upload_size_mb": 0,
+    "cache_timeout_sec": 300,
+    "disable_browser_caching": false
+  },
+  "auth": {
+    "enabled": true,
+    "cookie_names": ["clearml_token_basic"],
+    "tokens_cache_threshold_sec": 43200
+  },
+  "api_server": {
+    "host": "http://apiserver:8008"
+  },
+  "redis": {
+    "host": "redis",
+    "port": 6379
+  },
+  "cors": {
+    "origins": "*"
+  }
+}
