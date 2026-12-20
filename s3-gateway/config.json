@@ -6,15 +6,11 @@
     "path_style": true,
     "ensure_bucket": true
   },
-  "server": {
-    "host": "0.0.0.0",
-    "port": 8081
-  },
-  "upload": {
-    "max_upload_size_mb": 0,
-    "cache_timeout_sec": 300,
-    "disable_browser_caching": false
-  },
+  "host": "0.0.0.0",
+  "port": 8081,
+  "max_upload_size_mb": 0,
+  "cache_timeout_sec": 300,
+  "disable_browser_caching": false,
   "auth": {
     "enabled": true,
     "cookie_names": ["clearml_token_basic"],

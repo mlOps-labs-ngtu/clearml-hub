@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from settings import Settings
+from settings import Settings, JsonConfigSource
 
 
 def test_defaults():
@@ -39,3 +39,12 @@ def test_env_beats_json(tmp_path, monkeypatch):
     monkeypatch.setenv("S3GW_PORT", "8888")
     s = Settings(_env_file=None)
     assert s.port == 8888
+
+
+def test_config_json_keys_all_mapped():
+    """Каждый ключ shipped config.json (после _flatten) — поле Settings."""
+    cfg_path = Path(__file__).resolve().parent.parent / "config.json"
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    flat = JsonConfigSource._flatten(raw)
+    unmapped = sorted(k for k in flat if k not in Settings.model_fields)
+    assert not unmapped, f"keys not in Settings.model_fields: {unmapped}"
