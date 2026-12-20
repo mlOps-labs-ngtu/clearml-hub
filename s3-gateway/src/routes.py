@@ -7,6 +7,7 @@ from botocore.exceptions import ClientError
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.status import (
     HTTP_206_PARTIAL_CONTENT,
@@ -108,7 +109,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     @app.post("/")
     async def upload(request: Request) -> JSONResponse:
         if auth is not None:
-            auth.validate(request)
+            # validate блокирующий (redis/HTTP) — не блокируем event loop.
+            await run_in_threadpool(auth.validate, request)
         form = await request.form()
         # Двухпроходная запись: сначала валидация всех ключей, затем запись,
         # чтобы traversal-поле не оставляло частичную запись в S3.
@@ -135,13 +137,13 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     async def ping(request: Request) -> Response:
         # Как в оригинале ping(): валидируем только если токен-present.
         if auth is not None and auth.get_token(request):
-            auth.validate(request)
+            await run_in_threadpool(auth.validate, request)
         return Response(content="OK", status_code=200, media_type="text/plain")
 
     @app.get("/{path:path}")
     async def download(request: Request, path: str) -> Response:
         if auth is not None:
-            auth.validate(request)
+            await run_in_threadpool(auth.validate, request)
         key = _normalize_key(path)
         if key is None:
             return JSONResponse(
@@ -222,7 +224,7 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     @app.delete("/{path:path}")
     async def delete(request: Request, path: str) -> Response:
         if auth is not None:
-            auth.validate(request)
+            await run_in_threadpool(auth.validate, request)
         key = _normalize_key(path)
         if key is None:
             return JSONResponse(
@@ -248,7 +250,7 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     @app.post("/delete_many")
     async def delete_many(request: Request) -> JSONResponse:
         if auth is not None:
-            auth.validate(request)
+            await run_in_threadpool(auth.validate, request)
         body = await request.json()
         files = body.get("files") or []
         deleted: dict[str, str] = {}

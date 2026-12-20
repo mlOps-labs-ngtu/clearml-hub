@@ -1,4 +1,5 @@
 import json
+import logging
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 
@@ -7,6 +8,8 @@ from fastapi import HTTPException, Request
 from clearml.backend_api import Session
 
 from settings import Settings
+
+log = logging.getLogger(__name__)
 
 # Путь импорта Session отличается от оригинального fileserver
 # (clearml_agent.backend_api.Session): пакет clearml_agent отдельно не
@@ -59,15 +62,18 @@ class AuthHandler:
             )
 
             if res.status_code == 500:
+                log.error("Error validating token")
                 raise HTTPException(
                     status_code=500,
                     detail=f"Internal error (status={res.status_code})",
                 )
             elif res.status_code != 200:
+                log.error("Error validating token")
                 raise HTTPException(status_code=res.status_code)
 
             data = res.json()["data"]
             if not data["valid"]:
+                log.error(f"Error validating token: {data.get('msg')}")
                 raise HTTPException(status_code=401, detail=data.get("msg"))
 
             info = TokenInfo(
@@ -86,11 +92,13 @@ class AuthHandler:
         except HTTPException:
             raise
         except Exception:
-            raise HTTPException(status_code=500) from None
+            log.exception("Failed decoding token")
+            raise HTTPException(status_code=500)
 
     def validate(self, request: Request) -> None:
         token = self.get_token(request)
         if not token:
+            log.error("Error getting token")
             raise HTTPException(status_code=401)
 
         self._validate_and_get_token_info(token)
@@ -99,6 +107,7 @@ class AuthHandler:
         auth_header = request.headers.get("Authorization")
         if auth_header:
             if not auth_header.startswith("Bearer "):
+                log.error("Only bearer token authorization is supported")
                 raise HTTPException(
                     status_code=401,
                     detail="Only bearer token authorization is supported",

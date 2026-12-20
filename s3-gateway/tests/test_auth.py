@@ -39,6 +39,8 @@ class FakeSession:
 
 @pytest.fixture
 def auth_client(monkeypatch):
+    # Сброс class-attribute: тесты не должны зависеть от порядка.
+    FakeSession.response = (200, {"data": {"valid": False, "msg": "invalid"}})
     for k, v in {
         "S3GW_S3_ENDPOINT_URL": "http://rustfs:9000",
         "S3GW_S3_BUCKET": "clearml",
@@ -88,7 +90,7 @@ def test_non_bearer_header_401(auth_client):
 def test_cookie_token_accepted(auth_client):
     c, _, _ = auth_client
     r = c.post("/", files={"a.txt": io.BytesIO(b"x")},
-               cookies={"clearml_token_basic": "good-token"})
+               headers={"Cookie": "clearml_token_basic=good-token"})
     assert r.status_code == 200
 
 
@@ -128,3 +130,14 @@ def test_ping_with_invalid_token_401(auth_client):
     c, _, _ = auth_client
     FakeSession.response = (200, {"data": {"valid": False}})
     assert c.get("/", headers={"Authorization": "Bearer bad"}).status_code == 401
+
+
+def test_invalid_token_logs_error(auth_client, caplog):
+    c, _, _ = auth_client
+    FakeSession.response = (200, {"data": {"valid": False, "msg": "invalid"}})
+    r = c.post("/", files={"a.txt": io.BytesIO(b"x")},
+               headers={"Authorization": "Bearer bad-token"})
+    assert r.status_code == 401
+    error_records = [rec for rec in caplog.records
+                     if rec.levelname == "ERROR" and rec.name == "auth"]
+    assert error_records, "invalid-token branch must log an ERROR in auth.py"
