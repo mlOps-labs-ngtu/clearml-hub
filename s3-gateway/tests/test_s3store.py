@@ -58,6 +58,28 @@ def test_unsatisfiable_range_raises(store):
         store.get("r.bin", byte_range="bytes=100-200")
 
 
+def test_empty_endpoint_url_starts(monkeypatch):
+    """Контейнер стартует при пустом s3_endpoint_url (smoke-тест образа).
+
+    boto3 не принимает endpoint_url="" — в этот момент должен
+    передаваться None, иначе ValueError уже на этапе construction.
+    """
+    for k, v in {
+        "S3GW_S3_ENDPOINT_URL": "",
+        "S3GW_S3_BUCKET": "clearml",
+        "S3GW_S3_ACCESS_KEY": "test",
+        "S3GW_S3_SECRET_KEY": "test",
+    }.items():
+        monkeypatch.setenv(k, v)
+    settings = Settings(_env_file=None)
+    assert settings.s3_endpoint_url == ""
+
+    store = S3Store(settings)
+    # None -> стандартный AWS-эндпоинт; кастомного (пустого) endpoint нет.
+    assert store._client.meta.endpoint_url.startswith("https://s3")
+    assert not store._client.meta.config.s3.get("endpoint_url")
+
+
 def test_list_and_delete_prefix(store):
     store.ensure_bucket()
     for k in ("d/1.txt", "d/sub/2.txt", "other/3.txt"):

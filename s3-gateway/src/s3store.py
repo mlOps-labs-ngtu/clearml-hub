@@ -16,7 +16,8 @@ class S3Store:
         self._bucket = settings.s3_bucket
         self._client = boto3.client(
             "s3",
-            endpoint_url=settings.s3_endpoint_url,
+            # Пустой endpoint (smoke-тест без S3) boto3 не принимает — None.
+            endpoint_url=settings.s3_endpoint_url or None,
             aws_access_key_id=settings.s3_access_key,
             aws_secret_access_key=settings.s3_secret_key,
             region_name=settings.s3_region,

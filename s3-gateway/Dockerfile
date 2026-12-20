@@ -28,6 +28,5 @@ WORKDIR /opt/app
 COPY --from=builder /opt/app/.venv ./.venv
 COPY src ./
 COPY config.json .
-COPY registry_config.json .
 
 CMD ["python", "app.py"]
