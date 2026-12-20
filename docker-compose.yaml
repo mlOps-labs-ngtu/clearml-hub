@@ -12,7 +12,7 @@ services:
       - redis
       - mongo
       - elasticsearch
-      - fileserver
+      - s3-gateway
     environment:
       CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
       CLEARML_ELASTIC_SERVICE_PORT: 9200
@@ -23,7 +23,6 @@ services:
       CLEARML_SERVER_DEPLOYMENT_TYPE: linux
       CLEARML__apiserver__pre_populate__enabled: "false"
       CLEARML__apiserver__pre_populate__zip_files: "/opt/clearml/db-pre-populate"
-      CLEARML__apiserver__pre_populate__artifacts_path: "/mnt/fileserver"
       CLEARML__services__async_urls_delete__enabled: "true"
       CLEARML__services__async_urls_delete__fileserver__url_prefixes: ${CLEARML_FILE_PREFIXES}
       CLEARML__secure__credentials__services_agent__user_key: ${CLEARML_AGENT_ACCESS_KEY:-}
@@ -63,22 +62,37 @@ services:
       - elastic_data:/usr/share/elasticsearch/data
       - elastic_logs:/usr/share/elasticsearch/logs
 
-  fileserver:
+  rustfs:
+    image: rustfs/rustfs:latest
     networks:
       - backend
-      - frontend
-    command:
-      - fileserver
-    image: clearml/server:2.4.0
-    environment:
-      CLEARML__fileserver__delete__allow_batch: "true"
     restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
     volumes:
-      - ./clearml/logs:/var/log/clearml
-      - ./clearml/data/fileserver:/mnt/fileserver
-      - ./clearml/config:/opt/clearml/config
-    # ports:
-    #   - "8081:8081"
+      - rustfs_data:/data
+
+  s3-gateway:
+    build: ./s3-gateway
+    networks:
+      backend:
+        aliases:
+          - fileserver
+    restart: unless-stopped
+    depends_on:
+      - rustfs
+      - redis
+    environment:
+      S3GW_S3_ENDPOINT_URL: http://rustfs:9000
+      S3GW_S3_BUCKET: ${S3GW_S3_BUCKET:-clearml}
+      S3GW_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      S3GW_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      S3GW_AUTH_ENABLED: ${S3GW_AUTH_ENABLED:-true}
+      S3GW_REDIS_HOST: redis
+      S3GW_API_SERVER_HOST: http://apiserver:8008
+      S3GW_SERVICE_USER_KEY: ${CLEARML_FILESERVER_SERVICE_KEY:-}
+      S3GW_SERVICE_SECRET_KEY: ${CLEARML_FILESERVER_SERVICE_SECRET:-}
 
   mongo:
     networks:
@@ -149,7 +163,7 @@ services:
       - redis
       - mongo
       - elasticsearch
-      - fileserver
+      - s3-gateway
     image: clearml/server:2.4.0
     networks:
       - backend
