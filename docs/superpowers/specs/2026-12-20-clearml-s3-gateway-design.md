@@ -32,7 +32,7 @@ S3-объектами в RustFS, поэтому внешние инструме�
 
 ## Не-цели (этап 1)
 
-- HAProxy/lego и TLS (фаза 3, ждёт решения по домену).
+- HAProxy/lego и TLS (фаза 3; решения по доменам зафиксированы в разделе «Фаза 3» ниже, 2026-12-20).
 - Именованные тома для всех сервисов стека (фаза 2).
 - Миграция существующих артефактов из `./clearml/data/fileserver` в бакет
   (отдельная задача; структура ключей шлюза совпадает со структурой
@@ -197,7 +197,25 @@ s3-gateway/
 - Формат заголовков/кодов точьте по поведению TestClient против оригинала.
 - Имя poetry-пакета/модулей — на усмотрение (pyproject уже задан владельцем).
 
-## Открытые вопросы владельца (не блокируют фазу 1)
+## Фаза 3: HAProxy + lego — зафиксированные решения владельца (2026-12-20)
 
-- Домен для HAProxy/lego (фаза 3).
-- Миграция существующих артефактов (фаза 2): перенос или начисто.
+Домены и схема публикации:
+
+| Домен | Назначение | Бэкенд |
+|---|---|---|
+| `clearml.lenowmain.ru` | единая точка входа: UI + `/api` + `/files` | webserver:80 (его nginx проксирует `/api` → apiserver, `/files` → шлюз) |
+| `s3-web.clearml.lenowmain.ru` | консоль RustFS (админка) | rustfs:9001 |
+| `lb.clearml.lenowmain.ru` | **stats-страница HAProxy** (`stats enable` + stats-socket, под basic-auth) — отдельной «менеджмент-консоли» у HAProxy нет, это stats | internal stats-socket haproxy |
+
+Решения:
+- **mongo-express — без домена**: только SSH-туннель (`ssh -L 8082:localhost:8082 <host>`), наружу не публикуется.
+- **Домен `s3.<...>` для S3 API RustFS НЕ делается**: в gateway-архитектуре прямой доступ к RustFS никому не нужен (все файлы через шлюз); RustFS остаётся во внутренней docker-сети. Вернуться к идее можно при клиентском S3-режиме (output_uri) или presigned-ссылках.
+- **Сертификат: wildcard `*.clearml.lenowmain.ru`**, lego DNS-01 через Regru (как в референсе remna-cluster). Один сертификат покрывает все текущие/будущие поддомены; добавление домена в будущем = только DNS-запись.
+- DNS-01 не требует, чтобы домен указывал на хост (сертификат выпустится и за NAT); достижимость хоста по домену для клиентов — на стороне сети владельца.
+- Env-заменители в фазе 2: `WEBSERVER__apiBaseUrl=https://clearml.lenowmain.ru/api`, `WEBSERVER__filesBaseUrl=https://clearml.lenowmain.ru/files`, `CLEARML_FILES_HOST=https://clearml.lenowmain.ru/files` (захардкоженные `http://10.55.121.15:8443` в docker-compose.yaml удалить).
+- HAProxy: host-публикация только 80/443; port 8443 у webserver убирается. Конфиг haproxy/lego — ro-бинды (редактируемый конфиг, не данные); certs/lego-data — именованные тома (требование владельца «без биндов» распространяется на данные).
+- Референс реализации: `~/actual_project/remna-cluster/haproxy` (run-lego.sh, deploy-haproxy.sh, bootstrap-selfsigned.sh, ofelia 12ч). Креды Regru — только через .env (старые из lego.env.expl ротировать).
+
+## Открытые вопросы владельца
+
+- Миграция существующих артефактов (фаза 2): перенос из `./clearml/data/fileserver` в бакет (rclone/mc mirror) или старт начисто.
