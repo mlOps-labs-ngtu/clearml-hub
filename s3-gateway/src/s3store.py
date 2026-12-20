@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import typing
 
 import boto3
@@ -8,11 +9,19 @@ from botocore.exceptions import ClientError
 
 from settings import Settings
 
+log = logging.getLogger("s3store")
+
 
 class S3Store:
     """S3/RustFS storage layer for the ClearML fileserver gateway."""
 
     def __init__(self, settings: Settings) -> None:
+        if not settings.s3_endpoint_url:
+            # Тихий fallback на дефолтный AWS endpoint — громко предупреждаем.
+            log.warning(
+                "s3_endpoint_url is empty — falling back to the default AWS S3 "
+                "endpoint; set S3GW_S3_ENDPOINT_URL for a custom S3 (RustFS)"
+            )
         self._bucket = settings.s3_bucket
         self._client = boto3.client(
             "s3",

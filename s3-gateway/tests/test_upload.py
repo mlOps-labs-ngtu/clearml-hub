@@ -82,6 +82,32 @@ def test_upload_traversal_no_partial_write(client):
     assert store.head("ok/1.txt") is None
 
 
+def test_upload_empty_field_name_skipped(client):
+    """Оригинал upload(): `if not filename: continue` — пустое имя поля
+    пропускается, остальные файлы сохраняются (не 404 на весь запрос)."""
+    c, store = client
+    body = (
+        b"--bnd\r\n"
+        b'Content-Disposition: form-data; name=""; filename=""\r\n'
+        b"Content-Type: application/octet-stream\r\n\r\n"
+        b"junk\r\n"
+        b"--bnd\r\n"
+        b'Content-Disposition: form-data; name="ok.txt"; filename="ok.txt"\r\n'
+        b"Content-Type: application/octet-stream\r\n\r\n"
+        b"kept\r\n"
+        b"--bnd--\r\n"
+    )
+    r = c.post(
+        "/",
+        content=body,
+        headers={"Content-Type": "multipart/form-data; boundary=bnd"},
+    )
+    assert r.status_code == 200
+    assert r.json() == ["ok.txt"]
+    body, _ = store.get("ok.txt")
+    assert body.read() == b"kept"
+
+
 def test_upload_content_encoding_415(client):
     c, _ = client
     r = c.post("/", content=b"x", headers={"Content-Encoding": "gzip"})

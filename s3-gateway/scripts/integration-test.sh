@@ -15,7 +15,8 @@ cleanup() {
   echo "--- cleanup: ${COMPOSE} down -v"
   ${COMPOSE} down -v >/dev/null 2>&1 || true
   rm -f /tmp/s3gw_it_a.txt /tmp/s3gw_it_b.txt /tmp/s3gw_it_ok.txt \
-    /tmp/s3gw_it_evil.txt /tmp/s3gw_it_sub.txt /tmp/s3gw_it_body /tmp/s3gw_it_hdrs
+    /tmp/s3gw_it_evil.txt /tmp/s3gw_it_sub.txt /tmp/s3gw_it_body /tmp/s3gw_it_hdrs \
+    /tmp/s3gw_it.gz
 }
 trap cleanup EXIT
 
@@ -31,6 +32,9 @@ fail() {
 
 # check <name> <ожидаемый HTTP-статус> <curl args...>
 # Тело и заголовки ответа пишутся в файлы /tmp/s3gw_it_body /tmp/s3gw_it_hdrs.
+# ВАЖНО: для HEAD (--head/-I) curl c -o дублирует ЗАГОЛОВКИ в файл тела —
+# поэтому -o не передаём: файл тела не создаётся, "тело пустое" проверяется
+# через [[ ! -s ]].
 check() {
   local name=$1 expect=$2
   shift 2
@@ -44,6 +48,26 @@ check() {
     fail "${name} (expected HTTP ${expect}, got ${code})"
   fi
   pass "${name} (HTTP ${expect})"
+}
+
+# check_head <name> <ожидаемый HTTP-статус> <curl args...> — HEAD-вариант check.
+check_head() {
+  local name=$1 expect=$2
+  shift 2
+  rm -f /tmp/s3gw_it_body
+  local code
+  # -D без -o дублирует заголовки в stdout — пишем их в файл, а не в pipe.
+  code=$(curl -sS -D /tmp/s3gw_it_hdrs -o /dev/null -w '%{http_code}' "$@" 2>/dev/null) || true
+  if [[ "$code" != "$expect" ]]; then
+    echo "----- response for [$name] -----" >&2
+    cat /tmp/s3gw_it_hdrs >&2 || true
+    echo "--------------------------------" >&2
+    fail "${name} (expected HTTP ${expect}, got ${code})"
+  fi
+  if [[ -s /tmp/s3gw_it_body ]]; then
+    fail "${name} (HEAD response must have empty body)"
+  fi
+  pass "${name} (HTTP ${expect}, empty body)"
 }
 
 body() { cat /tmp/s3gw_it_body; }
@@ -74,6 +98,9 @@ echo "--- checks"
 # 1. ping без токена (не требует токена)
 check "GET / without token -> 200 OK" 200 "${BASE}/"
 [[ "$(body)" == "OK" ]] || fail "GET / body != OK (got: $(body))"
+grep -qi "^server: clearml" <(hdrs) \
+  || fail "GET / missing 'server: clearml' header (headers: $(hdrs))"
+pass "GET / server: clearml header"
 
 # 2. auth включён: download без токена -> 401
 check "GET /missing without token -> 401" 401 "${BASE}/missing"
@@ -114,6 +141,10 @@ grep -qi "Cache-Control: public, max-age=300" <(hdrs) \
   || fail "GET /a/1.txt missing 'Cache-Control: public, max-age=300' (headers: $(hdrs))"
 pass "GET /a/1.txt Cache-Control: public, max-age=300"
 
+# 7a. HEAD /a/1.txt -> 200, тело пустое (exists_file клиента ClearML)
+check_head "HEAD /a/1.txt with token -> 200" 200 "${AUTH[@]}" --head "${BASE}/a/1.txt"
+check_head "HEAD /missing with token -> 404" 404 "${AUTH[@]}" --head "${BASE}/missing"
+
 # 8. Range: bytes=0-3 -> 206 hell
 check "GET /a/1.txt Range bytes=0-3 -> 206" 206 \
   "${AUTH[@]}" -H "Range: bytes=0-3" "${BASE}/a/1.txt"
@@ -132,14 +163,28 @@ pass "GET /a/1.txt?download Content-Disposition: attachment"
 check "DELETE /a/1.txt with token -> 200" 200 "${AUTH[@]}" -X DELETE "${BASE}/a/1.txt"
 check "GET /a/1.txt after delete -> 404" 404 "${AUTH[@]}" "${BASE}/a/1.txt"
 
-# 11. delete_many: существующий + отсутствующий
+# 11. delete_many: существующий + отсутствующий (точная структура batch_delete)
 check "POST /delete_many b/2.txt+missing -> 200" 200 \
   "${AUTH[@]}" -H "Content-Type: application/json" \
   -d '{"files": ["b/2.txt", "missing"]}' "${BASE}/delete_many"
 b=$(body)
-[[ "$b" == *'"b/2.txt"'* ]] || fail "delete_many: deleted does not contain b/2.txt (got: $b)"
-[[ "$b" == *'"missing"'* ]] || fail "delete_many: errors does not contain missing (got: $b)"
-pass "delete_many deleted={b/2.txt}, errors={missing}"
+python3 - "$b" <<'PYEOF' || fail "delete_many shape mismatch (got: $b)"
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["deleted"] == {"b/2.txt": "b/2.txt"}, data
+assert data["errors"] == {"Not found": ["missing"]}, data
+PYEOF
+pass "delete_many deleted={b/2.txt: b/2.txt}, errors={Not found: [missing]}"
+
+# 11a. delete_many: нет files -> 400 "files are missing" (оригинальный abort).
+# ВАЖНО: {"other": 1}, а не {} — пустой dict falsy и ловится ранней проверкой
+# `if not body` -> "Json payload is missing" (та же ветка, что и в юнит-тестах).
+check "POST /delete_many no files -> 400" 400 \
+  "${AUTH[@]}" -H "Content-Type: application/json" \
+  -d '{"other": 1}' "${BASE}/delete_many"
+[[ "$(body)" == "files are missing" ]] \
+  || fail "delete_many 400 body != 'files are missing' (got: $(body))"
+pass "delete_many missing files -> 400 'files are missing'"
 
 # 12. префикс-удаление: p/sub/1.txt по DELETE /delete_many {"files": ["p"]}
 printf 'sub' > /tmp/s3gw_it_sub.txt
@@ -152,6 +197,15 @@ b=$(body)
 [[ "$b" == *'"p"'* ]] || fail "delete_many prefix: deleted does not contain p (got: $b)"
 pass "delete_many prefix p -> deleted contains p"
 check "GET /p/sub/1.txt after prefix delete -> 404" 404 "${AUTH[@]}" "${BASE}/p/sub/1.txt"
+
+# 13. gzip-файл: Content-Type application/octet-stream (оригинал download())
+printf 'gz' | gzip -c > /tmp/s3gw_it.gz
+check "POST / g.txt.gz upload -> 200" 200 \
+  "${AUTH[@]}" -F "g.txt.gz=@/tmp/s3gw_it.gz" "${BASE}/"
+check "GET /g.txt.gz -> 200 octet-stream" 200 "${AUTH[@]}" "${BASE}/g.txt.gz"
+grep -qi "^content-type: application/octet-stream" <(hdrs) \
+  || fail "GET /g.txt.gz missing 'Content-Type: application/octet-stream' (headers: $(hdrs))"
+pass "GET /g.txt.gz Content-Type: application/octet-stream"
 
 echo
 echo "ALL CHECKS PASSED (${CHECKS} checks)"

@@ -51,11 +51,13 @@ def _parse_byte_range(header: str | None) -> tuple[int, int] | None:
 def _normalize_key(name: str) -> str | None:
     """Нормализация имени поля multipart-формы до ключа S3.
 
-    Ведёт себя как safe_join в оригинале fileserver: пустое имя или путь
-    с компонентом ``..`` недопустимы — возвращаем None (404).
+    Ведёт себя как safe_join в оригинале fileserver: путь с компонентом
+    ``..`` недопустим — возвращаем None (404). Пустое имя НЕ недопустимо:
+    оригинал upload() пропускает его (``if not filename: continue``),
+    что обрабатывается вызывающей стороной.
     """
     key = name.lstrip("/")
-    if not key or any(part == ".." for part in key.split("/")):
+    if any(part == ".." for part in key.split("/")):
         return None
     return key
 
@@ -83,10 +85,13 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     async def reject_content_encoding(request: Request, call_next):
         enc = request.headers.get("content-encoding")
         if enc:
+            # server-заголовок проставляем вручную: этот ранний return
+            # выполняется ниже add_server_header в стеке middleware.
             return Response(
                 content=f"Content encoding is not supported ({enc})",
                 status_code=415,
                 media_type="text/plain",
+                headers={"server": "clearml"},
             )
         return await call_next(request)
 
@@ -96,7 +101,10 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             limit = settings.max_upload_size_mb * 1024 * 1024
             content_length = request.headers.get("content-length")
             if content_length is not None and int(content_length) > limit:
-                return Response(status_code=HTTP_413_CONTENT_TOO_LARGE)
+                # server-заголовок вручную: ранний return ниже
+                # add_server_header в стеке middleware.
+                return Response(status_code=HTTP_413_CONTENT_TOO_LARGE,
+                                headers={"server": "clearml"})
         return await call_next(request)
 
     app.add_middleware(
@@ -105,6 +113,13 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def add_server_header(request: Request, call_next):
+        # Оригинал (after_request): server: clearml на каждом ответе.
+        response = await call_next(request)
+        response.headers["server"] = "clearml"
+        return response
 
     @app.post("/")
     async def upload(request: Request) -> JSONResponse:
@@ -120,6 +135,10 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             # только в application/x-www-form-urlencoded — такие пропускаем.
             if not isinstance(value, UploadFile):
                 continue
+            # Оригинал upload(): `if not filename: continue` — пустое имя
+            # поля пропускается молча, остальные файлы сохраняются.
+            if not field_name:
+                continue
             key = _normalize_key(field_name)
             if key is None:
                 return JSONResponse(
@@ -129,7 +148,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             items.append((key, value))
         keys: list[str] = []
         for key, value in items:
-            store.put(key, value.file)
+            # put блокирующий (S3 I/O) — не блокируем event loop.
+            await run_in_threadpool(store.put, key, value.file)
             keys.append(key)
         return JSONResponse(keys, status_code=200)
 
@@ -140,7 +160,10 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             await run_in_threadpool(auth.validate, request)
         return Response(content="OK", status_code=200, media_type="text/plain")
 
-    @app.get("/{path:path}")
+    # GET + HEAD: клиент ClearML storage/helper.exists_file() делает
+    # session.head(url); оригинальный Werkzeug-роут GET автоматом
+    # обслуживает и HEAD (uvicorn/h11 скрывают тело для HEAD).
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"])
     async def download(request: Request, path: str) -> Response:
         if auth is not None:
             await run_in_threadpool(auth.validate, request)
@@ -150,7 +173,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
                 status_code=HTTP_404_NOT_FOUND,
                 content="Not Found",
             )
-        head = store.head(key)
+        # head блокирующий (S3 I/O) — не блокируем event loop.
+        head = await run_in_threadpool(store.head, key)
         if head is None:
             return JSONResponse(
                 status_code=HTTP_404_NOT_FOUND,
@@ -178,21 +202,28 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             byte_range = f"bytes={start}-{end}"
             status_code = HTTP_206_PARTIAL_CONTENT
 
-        try:
-            body, headers = store.get(key, byte_range=byte_range)
-        except ClientError as e:
-            if e.response.get("Error", {}).get("Code", "") == "InvalidRange":
-                return Response(
-                    status_code=HTTP_416_RANGE_NOT_SATISFIABLE,
-                    headers={"Content-Range": f"bytes */{content_length}"},
-                )
-            raise
+        # Тело тянем только для GET; HEAD отвечает статусом+заголовками.
+        headers: dict = {}
+        if request.method != "HEAD":
+            try:
+                body, headers = await run_in_threadpool(store.get, key, byte_range)
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code", "") == "InvalidRange":
+                    return Response(
+                        status_code=HTTP_416_RANGE_NOT_SATISFIABLE,
+                        headers={"Content-Range": f"bytes */{content_length}"},
+                    )
+                raise
 
-        # Как в оригинале fileserver: mimetype не угадываем для gzip-энкодинга.
+        # Как в оригинале download(): mimetype = octet-stream при gzip-
+        # энцидинге; send_from_directory(mimetype=None) сам угадывает по
+        # расширению и по умолчанию отдаёт application/octet-stream.
         basename = key.rsplit("/", 1)[-1]
         mimetype, encoding = mimetypes.guess_type(basename)
         if encoding is not None:
-            mimetype = None
+            mimetype = "application/octet-stream"
+        elif mimetype is None:
+            mimetype = "application/octet-stream"
 
         response_headers: dict[str, str] = {}
         if byte_range is not None and "Content-Length" in headers:
@@ -214,6 +245,14 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
                 f'attachment; filename="{basename}"'
             )
 
+        # HEAD: статус + заголовки, тело не отдаётся (exists_file клиента).
+        if request.method == "HEAD":
+            return Response(
+                status_code=status_code,
+                headers=response_headers,
+                media_type=mimetype,
+            )
+
         return StreamingResponse(
             body,
             status_code=status_code,
@@ -231,7 +270,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
                 status_code=HTTP_404_NOT_FOUND,
                 content="Not Found",
             )
-        head = store.head(key)
+        # head/delete блокирующие (S3 I/O) — не блокируем event loop.
+        head = await run_in_threadpool(store.head, key)
         if head is None:
             # Как в оригинале: текст через abort(Response(...)).
             return Response(
@@ -239,10 +279,10 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
                 status_code=HTTP_404_NOT_FOUND,
                 media_type="text/plain",
             )
-        store.delete(key)
-        # Тело = JSON-строка пути (Content-Type: application/json).
+        await run_in_threadpool(store.delete, key)
+        # Оригинал: return json.dumps(str(path)) — сырой путь, не нормализованный.
         return Response(
-            content=json.dumps(key),
+            content=json.dumps(path),
             status_code=200,
             media_type="application/json",
         )
@@ -251,31 +291,63 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     async def delete_many(request: Request) -> JSONResponse:
         if auth is not None:
             await run_in_threadpool(auth.validate, request)
-        body = await request.json()
-        files = body.get("files") or []
+        # Оригинал: get_json(force=True, silent=False); !body -> 400.
+        try:
+            body = await request.json()
+        except Exception:
+            return Response(
+                content="Json payload is missing",
+                status_code=400,
+                media_type="text/plain",
+            )
+        if not body:
+            return Response(
+                content="Json payload is missing",
+                status_code=400,
+                media_type="text/plain",
+            )
+        files = body.get("files")
+        # Оригинал: `if not files: abort(Response("files are missing", 400))`.
+        # Плюс: files обязан быть списком (иначе итерация побайтовая / TypeError).
+        if not files or not isinstance(files, list):
+            return Response(
+                content="files are missing",
+                status_code=400,
+                media_type="text/plain",
+            )
+
+        # Оригинал batch_delete(): deleted = {raw_file: unquoted_path},
+        # errors = defaultdict(list), ключ — сообщение.
         deleted: dict[str, str] = {}
-        errors: dict[str, str] = {}
-        for raw_path in files:
-            # Уринаём путь, как в оригинале batch_delete().
-            path = urllib.parse.unquote_plus(raw_path)
-            if not path.strip():
-                errors[path] = "Empty path not allowed"
+        errors: dict[str, list[str]] = {}
+
+        def record_error(msg: str, file_: str) -> None:
+            errors.setdefault(msg, []).append(file_)
+
+        for file in files:
+            path = urllib.parse.unquote_plus(file)
+            if not path or not path.strip("/"):
+                # Пустой путь — опасен (удаление всех данных компании).
+                record_error("Empty path not allowed", file)
                 continue
-            # Traversal не раскрываем и ничего не удаляем.
+            # Traversal (safe_join -> None в оригинале) — как "Not found".
             if any(part == ".." for part in path.split("/")):
-                errors[path] = "Not found"
+                record_error("Not found", file)
                 continue
-            if store.head(path) is not None:
-                store.delete(path)
-                deleted[path] = path
+            # head/list/delete блокирующие (S3 I/O) — не блокируем event loop.
+            head = await run_in_threadpool(store.head, path)
+            if head is None:
+                # Каталог = префикс: удаляем все объекты по префиксу "path/".
+                keys = await run_in_threadpool(store.list_prefix, f"{path}/")
+                if keys:
+                    await run_in_threadpool(store.delete_keys, keys)
+                    deleted[file] = str(path)
+                    continue
+                record_error("Not found", file)
                 continue
-            # Каталог = префикс: удаляем все объекты по префиксу "path/".
-            keys = store.list_prefix(f"{path}/")
-            if keys:
-                store.delete_keys(keys)
-                deleted[path] = path
-            else:
-                errors[path] = "Not found"
+            await run_in_threadpool(store.delete, path)
+            deleted[file] = str(path)
+
         return JSONResponse({"deleted": deleted, "errors": errors}, status_code=200)
 
     return app

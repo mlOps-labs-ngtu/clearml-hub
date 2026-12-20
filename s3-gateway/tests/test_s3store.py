@@ -80,6 +80,25 @@ def test_empty_endpoint_url_starts(monkeypatch):
     assert not store._client.meta.config.s3.get("endpoint_url")
 
 
+def test_empty_endpoint_url_warns(monkeypatch, caplog):
+    """Minor (e): тихий fallback на AWS endpoint должен логировать WARNING."""
+    for k, v in {
+        "S3GW_S3_ENDPOINT_URL": "",
+        "S3GW_S3_BUCKET": "clearml",
+        "S3GW_S3_ACCESS_KEY": "test",
+        "S3GW_S3_SECRET_KEY": "test",
+    }.items():
+        monkeypatch.setenv(k, v)
+    settings = Settings(_env_file=None)
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="s3store"):
+        S3Store(settings)
+    warnings = [r for r in caplog.records
+                if r.levelname == "WARNING" and "s3_endpoint_url" in r.getMessage()]
+    assert warnings, "empty s3_endpoint_url must log a WARNING in s3store"
+
+
 def test_list_and_delete_prefix(store):
     store.ensure_bucket()
     for k in ("d/1.txt", "d/sub/2.txt", "other/3.txt"):
