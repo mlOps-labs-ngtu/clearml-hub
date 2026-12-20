@@ -15,6 +15,9 @@ from starlette.status import (
     HTTP_416_RANGE_NOT_SATISFIABLE,
 )
 
+from redis import StrictRedis
+
+from auth import AuthHandler
 from s3store import S3Store
 from settings import Settings
 
@@ -59,9 +62,21 @@ def _normalize_key(name: str) -> str | None:
 def create_app(settings: Settings, store: S3Store, auth: object | None = None) -> FastAPI:
     """Фабрика приложения шлюза.
 
-    ``auth`` — заглушка под AuthHandler из Task 6 (импортировать ещё нечего).
+    ``auth`` — AuthHandler (Task 6) или None; при None авторизация отключена
+    (все маршруты открыты).
     """
     app = FastAPI(title="clearml-s3-gateway")
+
+    if auth is None and settings.auth_enabled:
+        # Продакшн-путь: handler строится здесь со своим redis-клиентом.
+        auth = AuthHandler(
+            settings,
+            StrictRedis(
+                host=settings.redis_host,
+                port=settings.redis_port,
+                password=settings.redis_password,
+            ),
+        )
 
     @app.middleware("http")
     async def reject_content_encoding(request: Request, call_next):
@@ -92,6 +107,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
 
     @app.post("/")
     async def upload(request: Request) -> JSONResponse:
+        if auth is not None:
+            auth.validate(request)
         form = await request.form()
         # Двухпроходная запись: сначала валидация всех ключей, затем запись,
         # чтобы traversal-поле не оставляло частичную запись в S3.
@@ -115,11 +132,16 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
         return JSONResponse(keys, status_code=200)
 
     @app.get("/")
-    async def ping() -> Response:
+    async def ping(request: Request) -> Response:
+        # Как в оригинале ping(): валидируем только если токен-present.
+        if auth is not None and auth.get_token(request):
+            auth.validate(request)
         return Response(content="OK", status_code=200, media_type="text/plain")
 
     @app.get("/{path:path}")
     async def download(request: Request, path: str) -> Response:
+        if auth is not None:
+            auth.validate(request)
         key = _normalize_key(path)
         if key is None:
             return JSONResponse(
@@ -198,7 +220,9 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
         )
 
     @app.delete("/{path:path}")
-    async def delete(path: str) -> Response:
+    async def delete(request: Request, path: str) -> Response:
+        if auth is not None:
+            auth.validate(request)
         key = _normalize_key(path)
         if key is None:
             return JSONResponse(
@@ -223,6 +247,8 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
 
     @app.post("/delete_many")
     async def delete_many(request: Request) -> JSONResponse:
+        if auth is not None:
+            auth.validate(request)
         body = await request.json()
         files = body.get("files") or []
         deleted: dict[str, str] = {}
