@@ -57,7 +57,9 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
     @app.post("/")
     async def upload(request: Request) -> JSONResponse:
         form = await request.form()
-        keys: list[str] = []
+        # Двухпроходная запись: сначала валидация всех ключей, затем запись,
+        # чтобы traversal-поле не оставляло частичную запись в S3.
+        items: list[tuple[str, UploadFile]] = []
         for field_name, value in form.multi_items():
             # В multipart-форме каждый элемент — UploadFile; str встречается
             # только в application/x-www-form-urlencoded — такие пропускаем.
@@ -69,6 +71,9 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
                     status_code=HTTP_404_NOT_FOUND,
                     content="Not Found",
                 )
+            items.append((key, value))
+        keys: list[str] = []
+        for key, value in items:
             store.put(key, value.file)
             keys.append(key)
         return JSONResponse(keys, status_code=200)

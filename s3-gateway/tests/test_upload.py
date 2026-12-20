@@ -72,6 +72,16 @@ def test_upload_path_traversal_rejected(client):
     assert store.head("../evil.txt") is None
 
 
+def test_upload_traversal_no_partial_write(client):
+    c, store = client
+    r = c.post("/", files={
+        "ok/1.txt": io.BytesIO(b"one"),
+        "../evil.txt": io.BytesIO(b"two"),
+    })
+    assert r.status_code == 404
+    assert store.head("ok/1.txt") is None
+
+
 def test_upload_content_encoding_415(client):
     c, _ = client
     r = c.post("/", content=b"x", headers={"Content-Encoding": "gzip"})
