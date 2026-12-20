@@ -1,5 +1,7 @@
+import json
 import mimetypes
 import re
+import urllib.parse
 
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, Request
@@ -194,5 +196,58 @@ def create_app(settings: Settings, store: S3Store, auth: object | None = None) -
             headers=response_headers,
             media_type=mimetype,
         )
+
+    @app.delete("/{path:path}")
+    async def delete(path: str) -> Response:
+        key = _normalize_key(path)
+        if key is None:
+            return JSONResponse(
+                status_code=HTTP_404_NOT_FOUND,
+                content="Not Found",
+            )
+        head = store.head(key)
+        if head is None:
+            # Как в оригинале: текст через abort(Response(...)).
+            return Response(
+                content=f"File {path} not found",
+                status_code=HTTP_404_NOT_FOUND,
+                media_type="text/plain",
+            )
+        store.delete(key)
+        # Тело = JSON-строка пути (Content-Type: application/json).
+        return Response(
+            content=json.dumps(key),
+            status_code=200,
+            media_type="application/json",
+        )
+
+    @app.post("/delete_many")
+    async def delete_many(request: Request) -> JSONResponse:
+        body = await request.json()
+        files = body.get("files") or []
+        deleted: dict[str, str] = {}
+        errors: dict[str, str] = {}
+        for raw_path in files:
+            # Уринаём путь, как в оригинале batch_delete().
+            path = urllib.parse.unquote_plus(raw_path)
+            if not path.strip():
+                errors[path] = "Empty path not allowed"
+                continue
+            # Traversal не раскрываем и ничего не удаляем.
+            if any(part == ".." for part in path.split("/")):
+                errors[path] = "Not found"
+                continue
+            if store.head(path) is not None:
+                store.delete(path)
+                deleted[path] = path
+                continue
+            # Каталог = префикс: удаляем все объекты по префиксу "path/".
+            keys = store.list_prefix(f"{path}/")
+            if keys:
+                store.delete_keys(keys)
+                deleted[path] = path
+            else:
+                errors[path] = "Not found"
+        return JSONResponse({"deleted": deleted, "errors": errors}, status_code=200)
 
     return app
