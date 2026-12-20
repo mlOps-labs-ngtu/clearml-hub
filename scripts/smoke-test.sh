@@ -62,13 +62,16 @@ check() {
 # Стек должен быть поднят и готов (apiserver при старте делает FLUSHDB на redis —
 # поэтому токен сеется строго ПОСЛЕ готовности, см. check_upload ниже).
 echo "--- waiting for stack readiness: GET ${BASE}/files/health-probe (up to 60s)"
-# Готовность: шлюз отвечает через nginx. Тело "OK" (алиас) или 401 (auth включён) —
-# оба признака того, что nginx -> s3-gateway жив; HTML-заглушка nginx (200 + html)
-# НЕ считается готовностью. Проба БЕЗ токена: 401 не требует засеянного ключа.
+# Готовность: шлюз отвечает через nginx. Признаки — тело "OK" на ${BASE}/ (алиас)
+# или 401 на ${BASE}/files/health-probe: 401 означает, что nginx маршрутизирует
+# /files/* на живой s3-gateway, который требует auth. HTML-заглушка nginx (200 + html)
+# НЕ считается готовностью; 404 на /files/* тоже НЕ готовность — это симптом сломанной
+# маршрутизации (например, stale-DNS nginx: "все /files/* -> 404"). Проба БЕЗ токена:
+# 401 не требует засеянного ключа.
 for i in $(seq 1 60); do
   ready_body=$(curl -sS "${BASE}/" 2>/dev/null || true)
   probe_code=$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/files/health-probe" 2>/dev/null || true)
-  if [[ "$ready_body" == "OK" || "$probe_code" == "401" || "$probe_code" == "404" ]]; then
+  if [[ "$ready_body" == "OK" || "$probe_code" == "401" ]]; then
     break
   fi
   sleep 1
