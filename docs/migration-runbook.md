@@ -83,7 +83,7 @@ compose): извлеките креды из контейнера. **Запус�
 старом compose** (остановка — §3 «Остановка стека»):
 
 ```bash
-docker compose run --rm apiserver cat /opt/clearml/config/server.conf | grep -A3 'fileserver:'
+docker compose run --rm apiserver cat /opt/clearml/config/server.conf | grep -A6 'fileserver:'
 ```
 
 ⚠️ После остановки старого стека / перехода на новый compose эта команда

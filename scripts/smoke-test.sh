@@ -61,17 +61,22 @@ check() {
 
 # Стек должен быть поднят и готов (apiserver при старте делает FLUSHDB на redis —
 # поэтому токен сеется строго ПОСЛЕ готовности, см. check_upload ниже).
-echo "--- waiting for stack readiness: GET ${BASE}/files/health-probe (up to 60s)"
-# Готовность: шлюз отвечает через nginx. Признаки — тело "OK" на ${BASE}/ (алиас)
-# или 401 на ${BASE}/files/health-probe: 401 означает, что nginx маршрутизирует
-# /files/* на живой s3-gateway, который требует auth. HTML-заглушка nginx (200 + html)
-# НЕ считается готовностью; 404 на /files/* тоже НЕ готовность — это симптом сломанной
-# маршрутизации (например, stale-DNS nginx: "все /files/* -> 404"). Проба БЕЗ токена:
-# 401 не требует засеянного ключа.
+echo "--- waiting for stack readiness: GET ${BASE}/files/ (up to 60s)"
+# Готовность: проба ${BASE}/files/ без токена (nginx location /files:
+# rewrite /files/(.*) /$1 -> GET / шлюза; это пинг-роут шлюза, как GET /
+# оригинального fileserver).
+# Признаки готовности: тело "OK" (auth отключён: S3GW_AUTH_ENABLED=false —
+# пинг отвечает без токена) или 401 (auth включён — шлюз требует токен). Оба
+# кода означают, что nginx маршрутизирует /files/* на живой s3-gateway.
+# 404 на /files/* НЕ готовность — симптом сломанной маршрутизации
+# (например, stale-DNS nginx: "все /files/* -> 404"). HTML-заглушка nginx
+# (200 + html) НЕ считается готовностью — поэтому проверяем именно тело,
+# а не код; проба на /files/health-probe не годится: у шлюза нет такого
+# роута (401 при auth — только из-за auth-посредника; без auth — 404).
 for i in $(seq 1 60); do
-  ready_body=$(curl -sS "${BASE}/" 2>/dev/null || true)
-  probe_code=$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/files/health-probe" 2>/dev/null || true)
-  if [[ "$ready_body" == "OK" || "$probe_code" == "401" ]]; then
+  probe_code=$(curl -sS -o "${TMP_BODY}" -w '%{http_code}' "${BASE}/files/" 2>/dev/null || true)
+  probe_body=$(cat "${TMP_BODY}" 2>/dev/null || true)
+  if [[ "$probe_body" == "OK" || "$probe_code" == "401" ]]; then
     break
   fi
   sleep 1
