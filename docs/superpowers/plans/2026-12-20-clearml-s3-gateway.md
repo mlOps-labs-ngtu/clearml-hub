@@ -818,3 +818,58 @@ Expected: `OK`.
 git add s3-gateway/src/app.py s3-gateway/Dockerfile s3-gateway/.dockerignore
 git commit -m "feat(s3-gateway): сборка приложения и docker-образ"
 ```
+
+---
+
+### Task 8: Интеграционная проверка на реальном RustFS (требование владельца)
+
+**Files:**
+- Create: `s3-gateway/compose.integration.yaml`
+- Create: `s3-gateway/scripts/integration-test.sh`
+- Test: полный прогон скрипта (docker на машине владельца)
+
+**Interfaces:**
+- Consumes: всё из Task 1–7 (образ `clearml-s3-gateway`, собранный в Task 7)
+- Produces: воспроизводимая интеграционная проверка — bash-скрипт с nonzero-кодом при любом провале; используется перед финальным ревью ветки
+
+**Контекст для исполнителя:** реальный RustFS крутится контейнером (референс env/образа — `~/lanit_projects/landev/local_dudes_infra/minio.compose.yaml` и `rustfs.env`: там заданы имена env-переменных RustFS для ключей/секрета и тома). В интеграционных тестах проверяется только redis-ветка авторизации (токен pré-seed'ится в redis напрямую) — путь `validate_token` через apiserver требует полного стека ClearML и покрыт юнит-тестами Task 6.
+
+- [ ] **Step 1: `compose.integration.yaml`**
+
+Сервисы (все в одной docker-сети):
+- `rustfs`: образ `rustfs/rustfs:latest`, env из референса (access key `test`, secret `test12345` или как в референсе — зафиксировать в файле), именованный том для /data, без публикации портов наружу.
+- `redis`: `redis:7-alpine`.
+- `s3-gateway`: build из `.`, env: `S3GW_S3_ENDPOINT_URL=http://rustfs:9000`, `S3GW_S3_BUCKET=clearml-it`, `S3GW_S3_ACCESS_KEY`/`S3GW_S3_SECRET_KEY` = creds rustfs, `S3GW_S3_ENSURE_BUCKET=true`, `S3GW_AUTH_ENABLED=true`, `S3GW_REDIS_HOST=redis`, `S3GW_API_SERVER_HOST=http://localhost:1` (не используется при cache-hit); порт `127.0.0.1:18081:8081`; `depends_on: rustfs, redis`; `restart: unless-stopped`.
+
+- [ ] **Step 2: `scripts/integration-test.sh`**
+
+Скрипт (bash, `set -euo pipefail`, trap cleanup `docker compose -f compose.integration.yaml down -v`):
+1. `docker compose up -d --build` (из каталога s3-gateway);
+2. ждать `GET /127.0.0.1:18081/` == `OK` (до 60 сек);
+3. `docker compose exec -T redis redis-cli SET token_integration-token '{"company": "default", "user": "u"}'`;
+4. проверки curl (каждая — явный expect, при расхождении — fail с именем проверки):
+   - `GET /` без токена → 200 `OK` (ping не требует токена);
+   - `GET /missing` без токена → 401 (auth включён);
+   - `POST /` с `Authorization: Bearer integration-token`, два поля (`a/1.txt`=hello, `b/2.txt`=world) → 200, тело — JSON-массив путей;
+   - `POST /` без токена → 401;
+   - `POST /` с `Content-Encoding: gzip` → 415;
+   - `POST /` с полями `ok.txt` и `../evil.txt` → 404 и `ok.txt` НЕ сохранён (последующий `GET /ok.txt` → 404);
+   - `GET /a/1.txt` с токеном → `hello`, заголовок `Cache-Control: public, max-age=300`;
+   - `GET /a/1.txt` с `Range: bytes=0-3` → 206, тело `hell`, `Content-Range: bytes 0-3/5`;
+   - `GET /a/1.txt?download` с токеном → `Content-Disposition: attachment`;
+   - `DELETE /a/1.txt` с токеном → 200; `GET /a/1.txt` → 404;
+   - `POST /delete_many` с токеном, `{"files": ["b/2.txt", "missing"]}` → 200, `deleted` содержит `b/2.txt`, `errors` содержит `missing`;
+   - префикс: загрузить `p/sub/1.txt`, `POST /delete_many` `{"files": ["p"]}` → 200, `deleted` содержит `p`, subsequent `GET /p/sub/1.txt` → 404.
+5. Итог: `ALL CHECKS PASSED`, exit 0.
+
+- [ ] **Step 3: Прогон**
+
+Run: `cd s3-gateway && docker compose -f compose.integration.yaml up -d --build && bash scripts/integration-test.sh`
+Expected: `ALL CHECKS PASSED`; при провале — имя проверки и расхождение.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add s3-gateway/compose.integration.yaml s3-gateway/scripts/integration-test.sh
+git commit -m "test(s3-gateway): интеграционная проверка на реальном RustFS"
+```
