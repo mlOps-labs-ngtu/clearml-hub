@@ -2,7 +2,7 @@
 #
 # Цели:
 #   make env                 создать .env из example.env, секретные значения — случайные
-#                            (RUSTFS_ACCESS_KEY/SECRET_KEY, MONGO_EXP_PASS;
+#                            (RUSTFS_ACCESS_KEY/SECRET_KEY, MONGO_EXP_PASS, HAPROXY_STATS_PASS;
 #                            CLEARML_BASE_URL — переменной BASE_URL, по умолчанию localhost:8443).
 #                            Если .env уже существует — отказ; пересоздание: make env FORCE=1
 #   make up                  убедиться, что .env есть, + docker compose up -d --build
@@ -17,6 +17,8 @@
 #                            случайная пара key/secret -> clearml/config/secure.conf
 #                            (bind-mounted в apiserver, переопределяет статические
 #                            константы образа) + .env. Пересоздание: FORCE=1
+#   make haproxy-cfg         отрендерить haproxy/haproxy.cfg из .env (Jinja-шаблон,
+#                            хэш HAPROXY_STATS_PASS через openssl passwd -6)
 #
 # Примеры:
 #   make env                                              # локально, BASE_URL=http://localhost:8443
@@ -40,11 +42,13 @@ env:
 	@AK=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20); \
 	SK=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40); \
 	MP=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24); \
+	HP=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24); \
 	sed -i \
 		-e "s|^RUSTFS_ACCESS_KEY=.*|RUSTFS_ACCESS_KEY=$$AK|" \
 		-e "s|^RUSTFS_SECRET_KEY=.*|RUSTFS_SECRET_KEY=$$SK|" \
 		-e "s|^MONGO_EXP_USER=.*|MONGO_EXP_USER=admin|" \
 		-e "s|^MONGO_EXP_PASS=.*|MONGO_EXP_PASS=$$MP|" \
+		-e "s|^HAPROXY_STATS_PASS=.*|HAPROXY_STATS_PASS=$$HP|" \
 		-e "s|^CLEARML_BASE_URL=.*|CLEARML_BASE_URL=$(BASE_URL)|" \
 		"$(ENV_FILE)"; \
 	chmod 600 "$(ENV_FILE)"; \
@@ -73,6 +77,11 @@ smoke-cold:
 
 bootstrap-certs:
 	$(COMPOSE) --profile bootstrap run --rm bootstrap
+
+haproxy-cfg:
+	@test -f $(ENV_FILE) || { echo "$(ENV_FILE) нет — make env"; exit 1; }
+	conda run -n clearml-tools python scripts/render_haproxy_cfg.py
+	@echo "OK: haproxy/haproxy.cfg сгенерирован. Применить: $(COMPOSE) restart haproxy"
 
 webserver-restart:
 	$(COMPOSE) restart webserver
