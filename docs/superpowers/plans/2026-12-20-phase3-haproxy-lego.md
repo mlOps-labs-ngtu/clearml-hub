@@ -18,6 +18,7 @@
 - Публикация на хост только 80/443 (сервис haproxy). Port 8443 у webserver убирается (Task 4).
 - mongo-express наружу не публикуется (остаётся `127.0.0.1:8082`, SSH-туннель) — не трогать.
 - Образы: `haproxy:3.4-alpine`, `goacme/lego:v5.2.2`, `alpine:3.20`, `mcuadros/ofelia:latest` (как в референсе).
+- `haproxy/haproxy.cfg` генерируется ТОЛЬКО рендерером `scripts/render_haproxy_cfg.py` из Jinja-шаблона `haproxy/haproxy.cfg.j2` (окружение `clearml-tools` + `jinja2`); envsubst/shell-подстановки в конфиг не использовать.
 - Ветка: `feature/phase3-haproxy-lego` от `feature/compose-integration` (создаётся в Task 1, шаг 1).
 - Факты, проверенные на живом стеке (использовать как есть): webserver отвечает 200 на `GET /`; RustFS-консоль отвечает 200 на `GET /rustfs/console/` (порт 9001), а корень `/` — 403 (health-check бэкенда консоли обязан целить в `/rustfs/console/`).
 
@@ -35,7 +36,8 @@
 ### Task 1: HAProxy — маршрутизация и TLS-терминация
 
 **Files:**
-- Create: `haproxy/haproxy.cfg.template`
+- Create: `haproxy/haproxy.cfg.j2` (Jinja-шаблон; рендерит `scripts/render_haproxy_cfg.py`)
+- Create: `scripts/render_haproxy_cfg.py` (рендерер .env -> haproxy.cfg)
 - Create: `haproxy/scripts/bootstrap-certs.sh`
 - Modify: `docker-compose.yaml` (сервисы `haproxy`, `bootstrap`; том `haproxy_certs`)
 - Modify: `Makefile` (цель `bootstrap-certs`)
@@ -43,7 +45,7 @@
 
 **Interfaces:**
 - Consumes: существующий стек (сервисы `webserver`, `rustfs` в сети `backend`).
-- Produces: compose-сервис `haproxy` (порты 80/443, сеть backend); том `haproxy_certs` (pem-каталог + `haproxy-master.sock`); сгенерированный `haproxy/haproxy.cfg` (make-цель `haproxy-cfg` появится в Task 2 — в Task 1 cfg генерируется вручную одной командой из шаблона); скрипт-профиль `bootstrap`.
+- Produces: compose-сервис `haproxy` (порты 80/443, сеть backend); том `haproxy_certs` (pem-каталог + `haproxy-master.sock`); сгенерированный `haproxy/haproxy.cfg` рендерером `scripts/render_haproxy_cfg.py` (make-цель `haproxy-cfg` появится в Task 2 — в Task 1 скрипт вызывается напрямую); скрипт-профиль `bootstrap`.
 
 - [ ] **Step 1: Ветка**
 
@@ -51,13 +53,13 @@
 git checkout -b feature/phase3-haproxy-lego
 ```
 
-- [ ] **Step 2: `haproxy/haproxy.cfg.template`**
+- [ ] **Step 2: `haproxy/haproxy.cfg.j2`**
 
-Содержимое — точный deliverable (домены/порты/пути проверок зафиксированы выше; placeholders `${STATS_USER}`/`${STATS_HASH}` подставит `envsubst`):
+Содержимое — точный deliverable (домены/порты/пути проверок зафиксированы выше; Jinja-переменные `{{ stats_user }}`/`{{ stats_hash }}` подставит `scripts/render_haproxy_cfg.py`):
 
 ```text
-# Шаблон конфига HAProxy. Генерация: make haproxy-cfg (envsubst из .env) -> haproxy/haproxy.cfg
-# Placeholders: ${STATS_USER}, ${STATS_HASH} (openssl passwd -6)
+# Шаблон конфига HAProxy (Jinja). Генерация: scripts/render_haproxy_cfg.py (.env -> haproxy.cfg)
+# Jinja-переменные: stats_user, stats_hash (openssl passwd -6 либо литерал !disabled!)
 
 global
     ssl-default-bind-options ssl-min-ver TLSv1.2
@@ -80,7 +82,7 @@ defaults
     timeout tunnel 1h
 
 userlist StatsUsers
-    user ${STATS_USER} password ${STATS_HASH}
+    user {{ stats_user }} password {{ stats_hash }}
 
 frontend fe_http
     bind *:80
@@ -116,7 +118,18 @@ backend be_deny
     http-request return status 421 content-type text/plain string "Misdirected Request"
 ```
 
-- [ ] **Step 3: `haproxy/scripts/bootstrap-certs.sh`** (запускается ВНУТРИ контейнера alpine, путь каталога — `/certs`)
+- [ ] **Step 3: Рендерер `scripts/render_haproxy_cfg.py`**
+
+Контракт (точно): читает `.env` в корне репозитория (простой парсинг `KEY=VALUE`,
+комментарии/пустые строки игнорируются); берёт `HAPROXY_STATS_USER` (default `admin`)
+и `HAPROXY_STATS_PASS`; хэш — `openssl passwd -6` (subprocess); **если пароль пуст —
+хэш равна литералу `!disabled!`** (юзер есть, логин всегда 401 — состояние Task 1
+до ввода кредов в Task 2). Рендерит `haproxy/haproxy.cfg.j2` (jinja2, переменные
+`stats_user`, `stats_hash`) в `haproxy/haproxy.cfg`. Запуск:
+`conda run -n clearml-tools python scripts/render_haproxy_cfg.py`; зависимость
+единоразово: `conda run -n clearml-tools pip install jinja2` (отметить в docstring).
+
+- [ ] **Step 4: `haproxy/scripts/bootstrap-certs.sh`** (запускается ВНУТРИ контейнера alpine, путь каталога — `/certs`)
 
 ```sh
 #!/bin/sh
@@ -138,7 +151,7 @@ rm -rf "$TMP"
 echo "created /certs/_bootstrap.pem"
 ```
 
-- [ ] **Step 4: compose — сервисы `haproxy` и `bootstrap`, том `haproxy_certs`**
+- [ ] **Step 5: compose — сервисы `haproxy` и `bootstrap`, том `haproxy_certs`**
 
 В `services` (перед `networks:`):
 
@@ -176,7 +189,7 @@ echo "created /certs/_bootstrap.pem"
 
 В `volumes:` добавить `haproxy_certs:`.
 
-- [ ] **Step 5: Makefile — цель `bootstrap-certs` + `.gitignore`**
+- [ ] **Step 6: Makefile — цель `bootstrap-certs` + `.gitignore`**
 
 ```makefile
 bootstrap-certs:
@@ -185,11 +198,10 @@ bootstrap-certs:
 
 В `.gitignore` добавить строку `haproxy/haproxy.cfg`.
 
-- [ ] **Step 6: Генерация cfg (вручную; make-цель появится в Task 2) и запуск**
+- [ ] **Step 7: Генерация cfg (скриптом напрямую; make-цель появится в Task 2) и запуск**
 
 ```bash
-STATS_USER=admin STATS_HASH='!disabled!' \
-  envsubst '${STATS_USER} ${STATS_HASH}' < haproxy/haproxy.cfg.template > haproxy/haproxy.cfg
+conda run -n clearml-tools python scripts/render_haproxy_cfg.py
 docker compose config -q
 make bootstrap-certs
 docker compose up -d haproxy
@@ -197,7 +209,7 @@ docker compose up -d haproxy
 
 Ожидание: `docker compose ps haproxy` → Up (healthy не обязателен); `docker compose exec haproxy ls /certs/` → `_bootstrap.pem`.
 
-- [ ] **Step 7: Проверки маршрутизации (через --resolve на 127.0.0.1)**
+- [ ] **Step 8: Проверки маршрутизации (через --resolve на 127.0.0.1)**
 
 ```bash
 curl -sk -o /dev/null -w '%{http_code}\n' --resolve clearml.lenowmain.ru:443:127.0.0.1 https://clearml.lenowmain.ru/          # 200
@@ -209,7 +221,7 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve lb.clearml.lenowmain.ru:443:
 
 Ожидаемо: 200, 200, 421, 308, 401.
 
-- [ ] **Step 8: Проверка резолвера (stale-DNS)**
+- [ ] **Step 9: Проверка резолвера (stale-DNS)**
 
 ```bash
 docker compose restart webserver && sleep 5
@@ -218,10 +230,10 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve clearml.lenowmain.ru:443:127
 
 Повторный curl через 30с обязателен = 200: HAProxy перерезолвил новый IP webserver.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
-git add haproxy/ docker-compose.yaml Makefile .gitignore
+git add haproxy/ scripts/render_haproxy_cfg.py docker-compose.yaml Makefile .gitignore
 git commit -m "feat(phase3): HAProxy — host-based routing + TLS termination (bootstrap self-signed)"
 ```
 
@@ -234,7 +246,7 @@ git commit -m "feat(phase3): HAProxy — host-based routing + TLS termination (b
 - Modify: `Makefile` (в `env` — генерация случайного `HAPROXY_STATS_PASS`; новая цель `haproxy-cfg`)
 
 **Interfaces:**
-- Consumes: `haproxy/haproxy.cfg.template` с `${STATS_USER}`/`${STATS_HASH}` (Task 1); `.env` с `HAPROXY_STATS_USER/PASS`.
+- Consumes: рендерер `scripts/render_haproxy_cfg.py` и шаблон `haproxy/haproxy.cfg.j2` (Task 1); `.env` с `HAPROXY_STATS_USER/PASS`.
 - Produces: make-цель `haproxy-cfg` (идемпотентная регенерация `haproxy/haproxy.cfg`); применённый cfg у контейнера `haproxy` (после правки — `docker compose restart haproxy`).
 
 - [ ] **Step 1: `example.env` — добавить блок**
@@ -254,12 +266,7 @@ HAPROXY_STATS_PASS=
 ```makefile
 haproxy-cfg:
 	@test -f $(ENV_FILE) || { echo "$(ENV_FILE) нет — make env"; exit 1; }
-	@set -a; . ./$(ENV_FILE); set +a; \
-	test -n "$$HAPROXY_STATS_PASS" || { echo "HAPROXY_STATS_PASS пуст — make env"; exit 1; }; \
-	HASH=$$(openssl passwd -6 "$$HAPROXY_STATS_PASS"); \
-	STATS_USER="$${HAPROXY_STATS_USER:-admin}" STATS_HASH="$$HASH" \
-		envsubst '$${STATS_USER} $${STATS_HASH}' \
-		< haproxy/haproxy.cfg.template > haproxy/haproxy.cfg
+	conda run -n clearml-tools python scripts/render_haproxy_cfg.py
 	@echo "OK: haproxy/haproxy.cfg сгенерирован. Применить: $(COMPOSE) restart haproxy"
 ```
 
