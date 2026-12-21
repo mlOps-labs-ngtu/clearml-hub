@@ -19,6 +19,7 @@
 #                            константы образа) + .env. Пересоздание: FORCE=1
 #   make haproxy-cfg         отрендерить haproxy/haproxy.cfg из .env (Jinja-шаблон,
 #                            хэш HAPROXY_STATS_PASS через openssl passwd -6)
+#   make cert                ручной запуск выпуска/продления сертификата (lego, DNS-01 Regru)
 #
 # Примеры:
 #   make env                                              # локально, BASE_URL=http://localhost:8443
@@ -31,7 +32,7 @@ SECURE_CONF ?= clearml/config/secure.conf
 BASE_URL ?= http://localhost:8443
 S ?=
 
-.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds bootstrap-certs haproxy-cfg
+.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds bootstrap-certs haproxy-cfg cert
 
 env:
 	@if [ -f "$(ENV_FILE)" ] && [ "$(FORCE)" != "1" ]; then \
@@ -82,6 +83,9 @@ haproxy-cfg:
 	@test -f $(ENV_FILE) || { echo "$(ENV_FILE) нет — make env"; exit 1; }
 	conda run -n clearml-tools python scripts/render_haproxy_cfg.py
 	@echo "OK: haproxy/haproxy.cfg сгенерирован. Применить: $(COMPOSE) restart haproxy"
+
+cert:
+	$(COMPOSE) run --rm lego
 
 webserver-restart:
 	$(COMPOSE) restart webserver

@@ -222,6 +222,40 @@ services:
       - ./haproxy/scripts:/scripts:ro
     entrypoint: ["/bin/sh", "/scripts/bootstrap-certs.sh"]
 
+  lego:
+    image: goacme/lego:v5.2.2
+    container_name: clearml-lego
+    restart: "no"
+    entrypoint: ["/bin/sh", "/scripts/run-lego.sh"]
+    environment:
+      LEGO_PATH: /data
+      LEGO_CERT_NAME: clearml.lenowmain.ru
+      LEGO_DOMAINS: clearml.lenowmain.ru,*.clearml.lenowmain.ru
+      LEGO_SERVER: ${LEGO_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      LEGO_EMAIL: ${LEGO_EMAIL}
+      REGRU_USERNAME: ${REGRU_USERNAME}
+      REGRU_PASSWORD: ${REGRU_PASSWORD}
+      RENEW_DAYS: "30"
+      HAPROXY_CERTS_DIR: /certs
+      LEGO_DISABLE_CNAME_SUPPORT: "true"
+    volumes:
+      - lego_data:/data
+      - haproxy_certs:/certs
+      - ./haproxy/scripts:/scripts:ro
+    depends_on:
+      haproxy:
+        condition: service_started
+
+  ofelia:
+    image: mcuadros/ofelia:latest
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: daemon --docker
+    labels:
+      ofelia.job-run.lego-job.schedule: "@every 12h"
+      ofelia.job-run.lego-job.container: "clearml-lego"
+
 networks:
   backend:
     driver: bridge
@@ -238,3 +272,4 @@ volumes:
   clearml_config:
   rustfs_data:
   haproxy_certs:
+  lego_data:
