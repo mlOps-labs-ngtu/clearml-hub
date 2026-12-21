@@ -413,6 +413,17 @@ make cert              # выпуск wildcard через DNS-01 (Regru); зат
                        # положит pem в том и сделает reload HAProxy (ожидать "Success=1")
 docker run --rm -v clearml-hub_haproxy_certs:/c alpine ls -la /c
 # ожидаемо: _bootstrap.pem + clearml.lenowmain.ru.pem; в выводе make cert — Success=1
+
+# ВАЖНО: удалить bootstrap-заглушку ПОСЛЕ успешного выпуска. Экспериментально
+# проверено: при двух сертификатах с совпадающими SAN HAProxy отдаёт _bootstrap.pem
+# (сортируется раньше), т.е. заглушка перекрывает настоящий сертификат;
+# к тому же она истекает через 1 день:
+docker run --rm -v clearml-hub_haproxy_certs:/c alpine rm -f /c/_bootstrap.pem
+docker compose restart haproxy
+# контроль: subject отдаваемого сертификата должен быть Let's Encrypt, не bootstrap.invalid:
+echo | openssl s_client -connect clearml.lenowmain.ru:443 -servername clearml.lenowmain.ru 2>/dev/null \
+  | openssl x509 -noout -subject -dates
+
 STACK="docker compose" SMOKE_BASE_URL=https://clearml.lenowmain.ru make smoke
 ```
 
