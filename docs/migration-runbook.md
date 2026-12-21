@@ -317,7 +317,7 @@ docker compose config | grep -c '\./clearml/data'
 
 ## 7. Проверка приложения
 
-1. Откройте UI: `http://<CLEARML_HOST_IP>:8443` (значение из `.env`).
+1. Откройте UI: `https://clearml.lenowmain.ru` (после фазы 3; см. §10).
    Ожидание: страница входа открывается.
 2. Войдите. Если БД мигрировали — список задач/экспериментов/проектов на
    месте, пользователи и креды старые.
@@ -376,6 +376,88 @@ docker compose up -d
   (`nginx/`, `agent-svc.conf`) НЕ трогать — они используются новым стеком.
 - Удалить резервную копию `./clearml/data.backup-*` можно только после
   удаления/архивации `./clearml/data`.
+
+---
+
+## 10. HAProxy, домены, TLS (фаза 3)
+
+С фазы 3 единственная точка входа — **HAProxy** (порты 80/443). Webserver
+8443 больше не публикует; TLS терминирует HAProxy, сертификат — wildcard
+`*.clearml.lenowmain.ru` от Let's Encrypt (lego, DNS-01 через Regru),
+продление — ofelia раз в 12 часов.
+
+### 10.1. Домены и DNS (предусловие владельца)
+
+| Домен | Назначение | Бэкенд |
+|---|---|---|
+| `clearml.lenowmain.ru` | UI + API + /files | webserver:80 |
+| `s3-web.clearml.lenowmain.ru` | консоль RustFS (S3-артефакты) | rustfs:9001 |
+| `lb.clearml.lenowmain.ru` | stats HAProxy (basic-auth, `HAPROXY_STATS_USER/PASS` из `.env`) | haproxy stats |
+
+Для каждого поддомена нужна DNS A/AAAA-запись → публичный IP хоста и
+открытый firewall на 80/443. До переключения DNS стек работает локально:
+проверки через `curl --resolve <домен>:443:127.0.0.1 -k` (bootstrap-сертификат).
+
+### 10.2. Первый запуск (порядок команд)
+
+```bash
+make env               # .env из example.env (случайные секреты, включая HAPROXY_STATS_PASS)
+make haproxy-cfg       # haproxy/haproxy.cfg из .env (Jinja + openssl passwd -6)
+make bootstrap-certs   # однодневная self-signed заглушка (чтобы HAProxy стартовал до release)
+docker compose up -d
+# заполнить в .env: LEGO_EMAIL, REGRU_USERNAME, REGRU_PASSWORD, затем:
+docker compose up -d lego   # ПЕРЕСОЗДАТЬ контейнер clearml-lego с новыми креды!
+                            # (ofelia-джоба запускает СУЩЕСТВУЮЩИЙ контейнер, env
+                            #  freezing-ится при создании — см. 10.3)
+make cert              # выпуск wildcard через DNS-01 (Regru); затем deploy-hook сам
+                       # положит pem в том и сделает reload HAProxy (ожидать "Success=1")
+docker run --rm -v clearml-hub_haproxy_certs:/c alpine ls -la /c
+# ожидаемо: _bootstrap.pem + clearml.lenowmain.ru.pem; в выводе make cert — Success=1
+STACK="docker compose" SMOKE_BASE_URL=https://clearml.lenowmain.ru make smoke
+```
+
+Примечание: `scripts/smoke-test.sh` не пропускает проверку сертификата
+(`curl` без `-k`) — smoke через https работает только с выпущенным
+сертификатом; до этого — проверки вручную через `curl -k --resolve ...`.
+
+### 10.3. Продление
+
+- ofelia (сервис в том же compose) каждые 12 ч (`@every 12h`) выполняет
+  `docker start` уже созданного контейнера `clearml-lego` (проверено по
+  исходникам ofelia: job-run с `.container` и без `.image` = `docker start`,
+  контейнер НЕ пересоздаётся и НЕ удаляется); lego продлевает сертификат,
+  когда до истечения ≤ 30 дней (`RENEW_DAYS`), иначе — просто проверка.
+- ВАЖНО: окружение контейнера фиксируется при его создании. После изменения
+  `REGRU_*`/`LEGO_*` в `.env` контейнер нужно пересоздать:
+  `docker compose up -d lego` (или `docker compose up -d --force-recreate lego`).
+- Если контейнер `clearml-lego` отсутствует (например, после `docker compose
+  down`), джоба ofelia падает с «No such container» — достаточно
+  `docker compose up -d` (создаст контейнер) либо `make cert`.
+- Вручную: `make cert` (идемпотентно: выпуск или продление + deploy-hook).
+- Маркер успешного продления: том `lego_data`, файл `.last-success`:
+  `docker run --rm -v clearml-hub_lego_data:/d alpine cat /d/.last-success`.
+- После продления deploy-hook автоматически копирует новый pem в том
+  `haproxy_certs` и делает reload HAProxy по мастер-сокету (без разрыва
+  активных соединений).
+
+### 10.4. Откат
+
+Вернуть публикацию 8443 у webserver (в `docker-compose.yaml`, сервис
+`webserver`):
+
+```yaml
+    ports:
+      - "8443:80"
+```
+
+затем `docker compose up -d webserver`. Старый путь `http://<IP>:8443`
+остаётся рабочим, пока порты не удалены (в течение переходного периода).
+
+### 10.5. Известное ограничение (бэклог)
+
+После recreate контейнеров s3-gateway apiserver/webserver могут кратковременно
+отдавать stale-DNS (кэш nginx webserver из шаблона образа) —
+`make webserver-restart` остаётся обязательным. Исправление шаблона — в бэклоге.
 
 ---
 

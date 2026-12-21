@@ -153,8 +153,8 @@ services:
     restart: unless-stopped
     depends_on:
       - apiserver
-    ports:
-      - "8443:80"
+    # 8443 больше не публикуется: единственная точка входа — haproxy (80/443).
+    # Откат: вернуть порты — см. runbook §10.
     networks:
       - backend
       - frontend

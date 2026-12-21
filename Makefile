@@ -3,7 +3,8 @@
 # Цели:
 #   make env                 создать .env из example.env, секретные значения — случайные
 #                            (RUSTFS_ACCESS_KEY/SECRET_KEY, MONGO_EXP_PASS, HAPROXY_STATS_PASS;
-#                            CLEARML_BASE_URL — переменной BASE_URL, по умолчанию localhost:8443).
+#                            CLEARML_BASE_URL — переменной BASE_URL, по умолчанию
+#                            https://clearml.lenowmain.ru (HAProxy, см. runbook §10)).
 #                            Если .env уже существует — отказ; пересоздание: make env FORCE=1
 #   make up                  убедиться, что .env есть, + docker compose up -d --build
 #   make down                остановить стек (данные сохраняются; -v отсутствует НАМЕРЕННО)
@@ -22,14 +23,14 @@
 #   make cert                ручной запуск выпуска/продления сертификата (lego, DNS-01 Regru)
 #
 # Примеры:
-#   make env                                              # локально, BASE_URL=http://localhost:8443
+#   make env                                              # локально, BASE_URL=https://clearml.lenowmain.ru
 #   make env BASE_URL=https://clearml.lenowmain.ru FORCE=1
 #   make up && make service-creds && make up apiserver s3-gateway && make webserver-restart
 
 COMPOSE ?= docker compose
 ENV_FILE ?= .env
 SECURE_CONF ?= clearml/config/secure.conf
-BASE_URL ?= http://localhost:8443
+BASE_URL ?= https://clearml.lenowmain.ru
 S ?=
 
 .PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds bootstrap-certs haproxy-cfg cert
