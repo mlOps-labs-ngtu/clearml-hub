@@ -29,7 +29,7 @@ SECURE_CONF ?= clearml/config/secure.conf
 BASE_URL ?= http://localhost:8443
 S ?=
 
-.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds
+.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds bootstrap-certs haproxy-cfg
 
 env:
 	@if [ -f "$(ENV_FILE)" ] && [ "$(FORCE)" != "1" ]; then \
@@ -70,6 +70,9 @@ smoke:
 
 smoke-cold:
 	STACK="$(COMPOSE)" bash scripts/smoke-cold-test.sh
+
+bootstrap-certs:
+	$(COMPOSE) --profile bootstrap run --rm bootstrap
 
 webserver-restart:
 	$(COMPOSE) restart webserver

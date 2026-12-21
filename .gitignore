@@ -3,3 +3,4 @@ clearml/
 elastic_logs/
 accounts.csv
 accounts_*.csv
+haproxy/haproxy.cfg

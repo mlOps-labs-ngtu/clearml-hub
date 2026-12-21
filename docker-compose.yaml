@@ -192,6 +192,36 @@ services:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
 
+  haproxy:
+    image: haproxy:3.4-alpine
+    restart: unless-stopped
+    user: root # как в референсе: детерминированный бинд 80/443 внутри контейнера
+    networks:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - haproxy_certs:/certs
+    command:
+      - "-W"
+      - "-f"
+      - "/usr/local/etc/haproxy/haproxy.cfg"
+      - "-S"
+      - "/certs/haproxy-master.sock,mode,600"
+    depends_on:
+      - webserver
+      - rustfs
+
+  bootstrap:
+    profiles: ["bootstrap"]
+    image: alpine:3.20
+    volumes:
+      - haproxy_certs:/certs
+      - ./haproxy/scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/bootstrap-certs.sh"]
+
 networks:
   backend:
     driver: bridge
@@ -207,3 +237,4 @@ volumes:
   clearml_logs:
   clearml_config:
   rustfs_data:
+  haproxy_certs:

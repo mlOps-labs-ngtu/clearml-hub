@@ -1,0 +1,58 @@
+# Шаблон конфига HAProxy (Jinja). Генерация: scripts/render_haproxy_cfg.py (.env -> haproxy.cfg)
+# Jinja-переменные: stats_user, stats_hash (openssl passwd -6 либо литерал !disabled!)
+
+global
+    ssl-default-bind-options ssl-min-ver TLSv1.2
+    ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-bind-ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305
+
+resolvers docker
+    parse-resolv-conf
+    hold valid 10s
+
+defaults
+    mode http
+    option dontlognull
+    option forwardfor
+    timeout connect 10s
+    timeout client 3000s
+    timeout server 3000s
+    timeout http-request 30s
+    timeout queue 30s
+    timeout tunnel 1h
+
+userlist StatsUsers
+    user {{ stats_user }} password {{ stats_hash }}
+
+frontend fe_http
+    bind *:80
+    http-request redirect scheme https code 308
+
+frontend fe_https
+    bind *:443 ssl crt /certs/ alpn h2,http/1.1 strict-sni
+    http-response set-header Strict-Transport-Security "max-age=31536000"
+    acl host_clearml hdr(host) -i clearml.lenowmain.ru
+    acl host_s3web   hdr(host) -i s3-web.clearml.lenowmain.ru
+    acl host_lb      hdr(host) -i lb.clearml.lenowmain.ru
+    use_backend be_clearml if host_clearml
+    use_backend be_s3web   if host_s3web
+    use_backend be_stats   if host_lb
+    default_backend be_deny
+
+backend be_clearml
+    http-request set-header X-Forwarded-Proto https
+    server webserver webserver:80 resolvers docker resolve-prefer ipv4 init-addr none check
+
+backend be_s3web
+    option httpchk GET /rustfs/console/
+    server rustfs_console rustfs:9001 resolvers docker resolve-prefer ipv4 init-addr none check
+
+backend be_stats
+    stats enable
+    stats uri /
+    stats refresh 10s
+    acl auth_ok http_auth(StatsUsers)
+    http-request auth realm "HAProxy Stats" unless auth_ok
+
+backend be_deny
+    http-request return status 421 content-type text/plain string "Misdirected Request"
