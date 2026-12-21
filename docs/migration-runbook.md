@@ -55,50 +55,53 @@ docker volume ls | grep <проект>
 
 ---
 
-## 2. Извлечение сервисных кредов fileserver (ВЫПОЛНИТЬ ДО остановки стека!)
+## 2. Извлечение сервисных кредов fileserver
 
 > **ВАЖНО: этот раздел выполняется ДО §3 «Остановка стека».**
-> Креды нужно извлечь, пока старый стек ещё поднят/его конфиг ещё доступен
-> на хосте. Если пропустить — после остановки/переезда на новый compose
-> креды могут стать недоступны (см. оговорки ниже).
+> Креды нужны s3-gateway, чтобы валидировать «холодные» токены через
+> apiserver (помимо redis-кэша).
 
 Выполнять, если на хосте был **рабочий старый стек с auth**
-(fileserver проверял токены через apiserver) — креды нужны s3-gateway,
-чтобы валидировать «холодные» токены из redis.
+(fileserver проверял токены через apiserver).
 
-**Основной путь — с хоста, без docker.** Старый compose биндит
-`./clearml/config` → `/opt/clearml/config`, т.е. `server.conf` лежит в
-`<абс-путь>/clearml/config/server.conf` на хосте:
+**Как это устроено в ClearML 2.4.0 OSS** (проверено по исходникам и живому
+контейнеру): сервисный кред `__fileserver__` — **статическая константа образа**,
+лежит в `/opt/clearml/apiserver/config/default/secure.conf` внутри контейнера
+apiserver и **одинакова во всех инсталляциях** одной версии (секции
+`credentials.fileserver.user_key/user_secret`). Отдельный `server.conf`,
+генерируемый apiserver'ом, в 2.4.0 **не создаётся**; при старте apiserver
+сидирует эти креды в mongo (`auth.user`, документ `__fileserver__`).
 
-```bash
-grep -A6 'fileserver:' /abs/path/clearml/config/server.conf
-```
-
-(`grep -A3` достаточно, если в секции нет `public_url`; либо просто
-`cat /abs/path/clearml/config/server.conf` и найдите секцию `fileserver:`
-вручную. `/abs/path` — абсолютный путь до каталога `clearml`.)
-
-**Fallback** — если старый стек конфиг на хост **НЕ бинтил** (у вас другой
-compose): извлеките креды из контейнера. **Запускайте это ДО §3 и на
-старом compose** (остановка — §3 «Остановка стека»):
+**Основной путь** — из работающего контейнера apiserver (локально или на боевом
+хосте, версия 2.4.0):
 
 ```bash
-docker compose run --rm apiserver cat /opt/clearml/config/server.conf | grep -A6 'fileserver:'
+docker compose exec -T apiserver \
+  sh -c "sed -n '/fileserver {/,/}/p' /opt/clearml/apiserver/config/default/secure.conf"
 ```
-
-⚠️ После остановки старого стека / перехода на новый compose эта команда
-поднимет контейнер **нового** compose, где `/opt/clearml/config` — пустой
-именованный том, а не конфиг старого стека, — креды вы там не увидите.
 
 Ожидание: блок вида
 
-```yaml
-fileserver:
-  scheme: http
-  protocol: 1
-  public_url: ...
-  service_key: "<KEY>"
-  service_secret: "<SECRET>"
+```hocon
+fileserver {
+    role: "system"
+    user_key: "<KEY>"
+    user_secret: "<SECRET>"
+}
+```
+
+Если на боевом хосте стоит **старая версия** с сгенерированным
+`clearml/config/server.conf` — креды также можно взять оттуда (секция
+`fileserver`, поля `service_key`/`service_secret`), либо так же проверить
+дефолтный `secure.conf` образа. Значения почти наверняка совпадут с
+статическими константами OSS-образа.
+
+**Контрольная проверка** (показывает фактически действующие креды, учтены
+возможные оверрайды):
+
+```bash
+docker compose exec -T mongo mongosh --quiet --eval \
+  'db.getSiblingDB("auth").user.findOne({_id: "__fileserver__"}, {credentials: 1})'
 ```
 
 Подставьте значения в `.env`:
@@ -111,11 +114,17 @@ CLEARML_FILESERVER_SERVICE_SECRET=<SECRET>
 Ожидание: `.env` содержит непустые `CLEARML_FILESERVER_SERVICE_KEY` и
 `CLEARML_FILESERVER_SERVICE_SECRET`.
 
-**Если кредлы не найдены** (пустой `server.conf` или ошибка) — зафиксруйте
+⚠️ Замечание по безопасности: эти креды — публичные константы открытого
+образа, а не индивидуальные секреты вашей инсталляции. Их утечка не даёт
+доступа к файлам: s3-gateway использует их только для подписи запросов
+`auth.validate_token` к apiserver.
+
+**Если кредлы так и не найдены** (нестандартная сборка/версия) — зафиксруйте
 осознанный выбор:
 
-- сгенерировать новые креды и прописать их в apiserver через UI/БД
-  (предпочтительно), **либо**
+- прописать свои креды через `secure.conf`-оверрайд в `/opt/clearml/config`
+  (тогда apiserver засидирует их в mongo — перезапустите apiserver),
+  **либо**
 - `S3GW_AUTH_ENABLED=false` как временная мера.
   **Риск-профиль**: файлы становятся доступны **без токена** всем, кто видит
   URL. Использовать только на доверенном контуре и как можно скорее заменить.
@@ -171,28 +180,29 @@ docker run --rm -v <проект>_elastic_data:/data alpine chown -R 1000:0 /dat
 
 Ожидание: команда завершилась без ошибок.
 
-### 4.1. ОБЯЗАТЕЛЬНО: сервисный конфиг `server.conf` в том `clearml_config`
+### 4.1. `server.conf` — мигрировать НЕ нужно (и не стоит)
 
-При миграции БД **обязательно** перенесите старый
-`clearml/config/server.conf` (сгенерированные apiserver'ом сервисные креды):
+В ClearML 2.4.0 apiserver **не генерирует** `server.conf`, а сервисные
+креды `__fileserver__` — статические константы образа (см. раздел 2): при
+первом старте с **любым**, в том числе пустым, томом `clearml_config` apiserver
+засидирует те же самые креды. Специально «сохранить креды» переносом конфига
+не требуется.
+
+Более того, **не копируйте** старый `clearml/config/server.conf` (если он
+остался от предыдущей версии) в том `clearml_config`: apiserver 2.4.0
+мержит файлы из `/opt/clearml/config` поверх дефолтов образа, и чужой устаревший
+конфиг только добавит риск рассогласования.
+
+**Контрольная проверка после первого старта** (действующие креды):
 
 ```bash
-docker run --rm -v /abs/path/clearml/config:/src:ro -v <проект>_clearml_config:/dst alpine sh -c "cp -a /src/server.conf /dst/server.conf"
+docker compose exec -T mongo mongosh --quiet --eval \
+  'db.getSiblingDB("auth").user.findOne({_id: "__fileserver__"}, {credentials: 1})'
 ```
 
-Ожидание: файл лежит в томе:
-
-```bash
-docker run --rm -v <проект>_clearml_config:/cfg alpine ls -la /cfg
-```
-
-Виден `server.conf`.
-
-**Почему это обязательно**: если `server.conf` не мигрировать, apiserver
-при первом старте сгенерирует **НОВЫЕ** сервисные креды — те, что вы извлекли
-в разделе 2, перестанут действовать, и s3-gateway не сможет валидировать
-«холодные» токены. В этом случае: повторите **раздел 2** (извлечение кредов для
-шлюза), обновите `.env` и перепрогоните smoke-тест (раздел 6).
+Совпадает с тем, что записано в `.env` (`CLEARML_FILESERVER_SERVICE_KEY/SECRET`)?
+Если нет — обновите `.env` по факту из этой команды и перепрогоните
+smoke-тест (раздел 6).
 
 ### 4.2. Про `apiserver.conf` — ничего мигрировать не нужно
 
