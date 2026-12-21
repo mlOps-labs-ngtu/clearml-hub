@@ -11,17 +11,19 @@
 #   make logs S=apiserver    follow-логи сервиса S (без S — все)
 #   make smoke               smoke-тест nginx -> s3-gateway -> rustfs
 #   make webserver-restart   перечитать nginx (stale-DNS кэш после recreate контейнеров)
-#   make service-creds       извлечь сервисные креды fileserver из дефолтного
-#                            secure.conf образа apiserver и записать в .env —
-#                            нужны для валидации «холодных» токенов шлюзом
+#   make service-creds       сгенерировать СВОИ сервисные креды __fileserver__:
+#                            случайная пара key/secret -> clearml/config/secure.conf
+#                            (bind-mounted в apiserver, переопределяет статические
+#                            константы образа) + .env. Пересоздание: FORCE=1
 #
 # Примеры:
 #   make env                                              # локально, BASE_URL=http://localhost:8443
 #   make env BASE_URL=https://clearml.lenowmain.ru FORCE=1
-#   make up && make service-creds && make up s3-gateway && make webserver-restart
+#   make up && make service-creds && make up apiserver s3-gateway && make webserver-restart
 
 COMPOSE ?= docker compose
 ENV_FILE ?= .env
+SECURE_CONF ?= clearml/config/secure.conf
 BASE_URL ?= http://localhost:8443
 S ?=
 
@@ -68,17 +70,20 @@ webserver-restart:
 	$(COMPOSE) restart webserver
 
 service-creds:
-	@out=$$($(COMPOSE) exec -T apiserver sh -c "sed -n '/fileserver {/,/}/p' /opt/clearml/apiserver/config/default/secure.conf 2>/dev/null"); \
-	k=$$(echo "$$out" | grep user_key | sed 's/.*"\(.*\)".*/\1/'); \
-	s=$$(echo "$$out" | grep user_secret | sed 's/.*"\(.*\)".*/\1/'); \
-	if [ -z "$$k" ] || [ -z "$$s" ]; then \
-		echo "не удалось извлечь креды — стек поднят? (make up)"; \
-		echo "Ожидаемый источник: /opt/clearml/apiserver/config/default/secure.conf (см. docs/migration-runbook.md, раздел 2)"; \
+	@if [ ! -f "$(ENV_FILE)" ]; then echo "$(ENV_FILE) не найден — сначала: make env"; exit 1; fi
+	@if [ -f "$(SECURE_CONF)" ] && [ "$(FORCE)" != "1" ]; then \
+		echo "$(SECURE_CONF) уже существует — пересоздание: make service-creds FORCE=1"; \
 		exit 1; \
-	fi; \
+	fi
+	@mkdir -p $(dir $(SECURE_CONF))
+	@K=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32); \
+	S=$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 64); \
+	printf 'credentials {\n    fileserver {\n        user_key: "%s"\n        user_secret: "%s"\n    }\n}\n' "$$K" "$$S" > "$(SECURE_CONF)"; \
+	chmod 600 "$(SECURE_CONF)"; \
 	sed -i \
-		-e "s|^CLEARML_FILESERVER_SERVICE_KEY=.*|CLEARML_FILESERVER_SERVICE_KEY=$$k|" \
-		-e "s|^CLEARML_FILESERVER_SERVICE_SECRET=.*|CLEARML_FILESERVER_SERVICE_SECRET=$$s|" \
+		-e "s|^CLEARML_FILESERVER_SERVICE_KEY=.*|CLEARML_FILESERVER_SERVICE_KEY=$$K|" \
+		-e "s|^CLEARML_FILESERVER_SERVICE_SECRET=.*|CLEARML_FILESERVER_SERVICE_SECRET=$$S|" \
 		"$(ENV_FILE)"; \
-	echo "OK: сервисные креды fileserver записаны в $(ENV_FILE)"; \
-	echo "Применить: $(COMPOSE) up -d s3-gateway && make webserver-restart"
+	echo "OK: сгенерированы свои сервисные креды __fileserver__:"; \
+	echo "  $(SECURE_CONF) (chmod 600) и .env"; \
+	echo "Применить: $(COMPOSE) up -d apiserver s3-gateway && make webserver-restart"

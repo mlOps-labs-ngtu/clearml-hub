@@ -8,6 +8,10 @@ services:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
       - ./clearml/config/apiserver.conf:/opt/clearml/config/apiserver.conf:ro
+      # Свои сервисные креды __fileserver__ (переопределяют статические
+      # константы образа; генерация: make service-creds). Файл обязательлен
+      # для запуска: до первого `make service-creds` создайте заглушку.
+      - ./clearml/config/secure.conf:/opt/clearml/config/secure.conf:ro
     depends_on:
       - redis
       - mongo
