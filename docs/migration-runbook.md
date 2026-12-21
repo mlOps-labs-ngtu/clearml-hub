@@ -381,6 +381,9 @@ docker compose up -d
 
 ## 10. HAProxy, домены, TLS (фаза 3)
 
+> Для развёртывания на чистом VPS см. отдельную инструкцию
+> `docs/vps-deployment.md`.
+
 С фазы 3 единственная точка входа — **HAProxy** (порты 80/443). Webserver
 8443 больше не публикует; TLS терминирует HAProxy, сертификат — wildcard
 `*.clearml.lenowmain.ru` от Let's Encrypt (lego, DNS-01 через Regru),
