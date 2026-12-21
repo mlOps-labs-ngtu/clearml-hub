@@ -10,6 +10,8 @@
 #   make ps                  статус стека
 #   make logs S=apiserver    follow-логи сервиса S (без S — все)
 #   make smoke               smoke-тест nginx -> s3-gateway -> rustfs
+#   make smoke-cold          cold-token проверка: валидация незакешированного
+#                            токена через apiserver (временный юзер, авт. уборка)
 #   make webserver-restart   перечитать nginx (stale-DNS кэш после recreate контейнеров)
 #   make service-creds       сгенерировать СВОИ сервисные креды __fileserver__:
 #                            случайная пара key/secret -> clearml/config/secure.conf
@@ -27,7 +29,7 @@ SECURE_CONF ?= clearml/config/secure.conf
 BASE_URL ?= http://localhost:8443
 S ?=
 
-.PHONY: env up down ps logs smoke webserver-restart service-creds
+.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds
 
 env:
 	@if [ -f "$(ENV_FILE)" ] && [ "$(FORCE)" != "1" ]; then \
@@ -65,6 +67,9 @@ logs:
 
 smoke:
 	STACK="$(COMPOSE)" bash scripts/smoke-test.sh
+
+smoke-cold:
+	STACK="$(COMPOSE)" bash scripts/smoke-cold-test.sh
 
 webserver-restart:
 	$(COMPOSE) restart webserver
