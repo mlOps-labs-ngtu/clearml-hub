@@ -192,36 +192,6 @@ services:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
 
-  agent-services:
-    networks:
-      - backend
-    image: clearml/clearml-agent-services:latest
-    privileged: true
-    environment:
-      CLEARML_HOST_IP: ${CLEARML_HOST_IP}
-      CLEARML_WEB_HOST: ${CLEARML_WEB_HOST:-}
-      CLEARML_API_HOST: ${CLEARML_API_HOST:-}
-      CLEARML_FILES_HOST: ${CLEARML_FILES_HOST:-}
-      CLEARML_API_ACCESS_KEY: ${CLEARML_AGENT_ACCESS_KEY:-}
-      CLEARML_API_SECRET_KEY: ${CLEARML_AGENT_SECRET_KEY:-}
-      CLEARML_AGENT_GIT_USER: ${CLEARML_AGENT_GIT_USER}
-      CLEARML_AGENT_GIT_PASS: ${CLEARML_AGENT_GIT_PASS}
-      CLEARML_AGENT_UPDATE_VERSION: ${CLEARML_AGENT_UPDATE_VERSION:->=0.17.0}
-      CLEARML_AGENT_DEFAULT_BASE_DOCKER: "ubuntu:24.04"
-      CLEARML_AGENT_DOCKER_HOST_MOUNT: "/opt/clearml/agent:/root/.clearml"
-      SHUTDOWN_IF_NO_ACCESS_KEY: 1
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/clearml/agent:/root/.clearml
-      - ./agent-svc.conf:/root/clearml.conf:ro
-    deploy:
-      restart_policy:
-        condition: on-failure
-    depends_on:
-      - apiserver
-    entrypoint: >
-      bash -c "curl --retry 10 --retry-delay 10 --retry-connrefused 'http://apiserver:8008/debug.ping' && /usr/agent/entrypoint.sh"
-
 networks:
   backend:
     driver: bridge
