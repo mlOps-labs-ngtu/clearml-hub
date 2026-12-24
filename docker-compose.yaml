@@ -78,7 +78,7 @@ services:
       - rustfs_data:/data
 
   s3-gateway:
-    image: lenow/clearml-s3-gateway:1.0
+    image: lenow/clearml-s3-gateway:v1
     networks:
       backend:
         aliases:
