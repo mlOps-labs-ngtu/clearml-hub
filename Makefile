@@ -18,10 +18,6 @@
 #                            случайная пара key/secret -> clearml/config/secure.conf
 #                            (bind-mounted в apiserver, переопределяет статические
 #                            константы образа) + .env. Пересоздание: FORCE=1
-#   make haproxy-cfg         отрендерить haproxy/haproxy.cfg из .env (Jinja-шаблон,
-#                            хэш HAPROXY_STATS_PASS через openssl passwd -6)
-#   make cert                ручной запуск выпуска/продления сертификата (lego, DNS-01 Regru)
-#
 # Примеры:
 #   make env                                              # локально, BASE_URL=https://clearml.lenowmain.ru
 #   make env BASE_URL=https://clearml.lenowmain.ru FORCE=1
@@ -33,7 +29,7 @@ SECURE_CONF ?= clearml/config/secure.conf
 BASE_URL ?= https://clearml.lenowmain.ru
 S ?=
 
-.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds bootstrap-certs haproxy-cfg cert
+.PHONY: env up down ps logs smoke smoke-cold webserver-restart service-creds
 
 env:
 	@if [ -f "$(ENV_FILE)" ] && [ "$(FORCE)" != "1" ]; then \
@@ -50,7 +46,6 @@ env:
 		-e "s|^RUSTFS_SECRET_KEY=.*|RUSTFS_SECRET_KEY=$$SK|" \
 		-e "s|^MONGO_EXP_USER=.*|MONGO_EXP_USER=admin|" \
 		-e "s|^MONGO_EXP_PASS=.*|MONGO_EXP_PASS=$$MP|" \
-		-e "s|^HAPROXY_STATS_PASS=.*|HAPROXY_STATS_PASS=$$HP|" \
 		-e "s|^CLEARML_BASE_URL=.*|CLEARML_BASE_URL=$(BASE_URL)|" \
 		"$(ENV_FILE)"; \
 	chmod 600 "$(ENV_FILE)"; \
@@ -76,17 +71,6 @@ smoke:
 
 smoke-cold:
 	STACK="$(COMPOSE)" bash scripts/smoke-cold-test.sh
-
-bootstrap-certs:
-	$(COMPOSE) --profile bootstrap run --rm bootstrap
-
-haproxy-cfg:
-	@test -f $(ENV_FILE) || { echo "$(ENV_FILE) нет — make env"; exit 1; }
-	conda run -n clearml-tools python scripts/render_haproxy_cfg.py
-	@echo "OK: haproxy/haproxy.cfg сгенерирован. Применить: $(COMPOSE) restart haproxy"
-
-cert:
-	$(COMPOSE) run --rm lego
 
 webserver-restart:
 	$(COMPOSE) restart webserver

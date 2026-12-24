@@ -78,7 +78,7 @@ services:
       - rustfs_data:/data
 
   s3-gateway:
-    build: ./s3-gateway
+    image: lenow/clearml-s3-gateway:1.0
     networks:
       backend:
         aliases:
@@ -192,70 +192,6 @@ services:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
 
-  haproxy:
-    image: haproxy:3.4-alpine
-    restart: unless-stopped
-    user: root # как в референсе: детерминированный бинд 80/443 внутри контейнера
-    networks:
-      - backend
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-      - haproxy_certs:/certs
-    command:
-      - "-W"
-      - "-f"
-      - "/usr/local/etc/haproxy/haproxy.cfg"
-      - "-S"
-      - "/certs/haproxy-master.sock,mode,600"
-    depends_on:
-      - webserver
-      - rustfs
-
-  bootstrap:
-    profiles: ["bootstrap"]
-    image: alpine:3.20
-    volumes:
-      - haproxy_certs:/certs
-      - ./haproxy/scripts:/scripts:ro
-    entrypoint: ["/bin/sh", "/scripts/bootstrap-certs.sh"]
-
-  lego:
-    image: goacme/lego:v5.2.2
-    container_name: clearml-lego
-    restart: "no"
-    entrypoint: ["/bin/sh", "/scripts/run-lego.sh"]
-    environment:
-      LEGO_PATH: /data
-      LEGO_CERT_NAME: clearml.lenowmain.ru
-      LEGO_DOMAINS: clearml.lenowmain.ru,*.clearml.lenowmain.ru
-      LEGO_SERVER: ${LEGO_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
-      LEGO_EMAIL: ${LEGO_EMAIL}
-      REGRU_USERNAME: ${REGRU_USERNAME}
-      REGRU_PASSWORD: ${REGRU_PASSWORD}
-      RENEW_DAYS: "30"
-      HAPROXY_CERTS_DIR: /certs
-      LEGO_DISABLE_CNAME_SUPPORT: "true"
-    volumes:
-      - lego_data:/data
-      - haproxy_certs:/certs
-      - ./haproxy/scripts:/scripts:ro
-    depends_on:
-      haproxy:
-        condition: service_started
-
-  ofelia:
-    image: mcuadros/ofelia:latest
-    restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    command: daemon --docker
-    labels:
-      ofelia.job-run.lego-job.schedule: "@every 12h"
-      ofelia.job-run.lego-job.container: "clearml-lego"
-
 networks:
   backend:
     driver: bridge
@@ -271,5 +207,3 @@ volumes:
   clearml_logs:
   clearml_config:
   rustfs_data:
-  haproxy_certs:
-  lego_data:

@@ -4,3 +4,5 @@ elastic_logs/
 accounts.csv
 accounts_*.csv
 haproxy/haproxy.cfg
+/student-accounts.csv
+/students.json
