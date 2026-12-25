@@ -138,6 +138,8 @@ services:
     image: clearml/server:2.4.0
     command:
       - webserver
+    ports:
+      - "8080:80"
     environment:
       #  CLEARML_SERVER_SUB_PATH : clearml-web # Allow Clearml to be served with a URL path prefix.
       DISABLE_NGINX_IPV6: "true"
