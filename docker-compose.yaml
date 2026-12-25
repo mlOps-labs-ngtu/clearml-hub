@@ -70,6 +70,8 @@ services:
     image: rustfs/rustfs:latest
     networks:
       - backend
+    ports:
+      - 9001:9001
     restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
