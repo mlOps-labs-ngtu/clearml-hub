@@ -8,7 +8,7 @@ services:
   apiserver:
     command:
       - apiserver
-    image: clearml/server:2.4.0
+    image: clearml/server:2.6
     restart: unless-stopped
     logging: *default-logging
     volumes:
@@ -236,7 +236,7 @@ services:
       - redis_data:/data
 
   webserver:
-    image: clearml/server:2.4.0
+    image: clearml/server:2.6
     command:
       - webserver
     ports:
@@ -267,7 +267,7 @@ services:
       - ./nginx/clearml.conf.template:/etc/nginx/clearml.conf.template
 
   async_delete:
-    image: clearml/server:2.4.0
+    image: clearml/server:2.6
     networks:
       - backend
     restart: unless-stopped
