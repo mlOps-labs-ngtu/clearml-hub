@@ -1,9 +1,16 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   apiserver:
     command:
       - apiserver
     image: clearml/server:2.4.0
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
@@ -13,10 +20,14 @@ services:
       # для запуска: до первого `make service-creds` создайте заглушку.
       - ./clearml/config/secure.conf:/opt/clearml/config/secure.conf:ro
     depends_on:
-      - redis
-      - mongo
-      - elasticsearch
-      - s3-gateway
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      s3-gateway:
+        condition: service_started
     environment:
       CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
       CLEARML_ELASTIC_SERVICE_PORT: 9200
@@ -33,6 +44,11 @@ services:
       CLEARML__secure__credentials__services_agent__user_secret: ${CLEARML_AGENT_SECRET_KEY:-}
     # ports:
     #   - "8008:8008"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 512M
     networks:
       - backend
       - frontend
@@ -48,11 +64,18 @@ services:
       cluster.routing.allocation.disk.watermark.high: 500mb
       cluster.routing.allocation.disk.watermark.flood_stage: 500mb
       discovery.type: "single-node"
-      http.compression_level: "7"
+      http.compression_level: "3"
       node.name: clearml
       reindex.remote.whitelist: "'*.*'"
       xpack.security.enabled: "false"
-      ES_JAVA_OPTS: "-Xms2048m -Xmx2048m"
+      xpack.ml.enabled: "false"
+      xpack.monitoring.collection.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1024M
     ulimits:
       memlock:
         soft: -1
@@ -60,8 +83,19 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
     image: elasticsearch:8.19.26
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - elastic_data:/usr/share/elasticsearch/data
       - elastic_logs:/usr/share/elasticsearch/logs
@@ -73,11 +107,19 @@ services:
     ports:
       - 9001:9001
     restart: unless-stopped
+    logging: *default-logging
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_SCANNER_IDLE_MODE: "true"
+      RUSTFS_SCANNER_MAX_CONCURRENT_SET_SCANS: "1"
     volumes:
       - rustfs_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 384M
 
   s3-gateway:
     image: lenow/clearml-s3-gateway:v1.0
@@ -86,9 +128,12 @@ services:
         aliases:
           - fileserver
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
-      - rustfs
-      - redis
+      rustfs:
+        condition: service_started
+      redis:
+        condition: service_healthy
     environment:
       S3GW_S3_ENDPOINT_URL: http://rustfs:9000
       S3GW_S3_BUCKET: ${S3GW_S3_BUCKET:-clearml}
@@ -99,20 +144,46 @@ services:
       S3GW_API_SERVER_HOST: http://apiserver:8008
       S3GW_SERVICE_USER_KEY: ${CLEARML_FILESERVER_SERVICE_KEY:-}
       S3GW_SERVICE_SECRET_KEY: ${CLEARML_FILESERVER_SERVICE_SECRET:-}
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
 
   mongo:
     networks:
       - backend
     image: mongo:8.3.18
     restart: unless-stopped
-    # command: --setParameter internalQueryMaxBlockingSortMemoryUsageBytes=196100200
+    logging: *default-logging
+    # command:
     volumes:
       - mongo_db:/data/db
       - mongo_config:/data/configdb
+    command:
+      - mongod
+      - --wiredTigerCacheSizeGB
+      - "0.25"
+      # Если появятся ошибки сортировки на больших списках задач, можно раскомментировать:
+      # - --setParameter
+      # - internalQueryMaxBlockingSortMemoryUsageBytes=67108864
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test:
+        ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   mongo-express:
     image: mongo-express:latest
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend
     ports:
@@ -127,12 +198,40 @@ services:
       # Логин и пароль для входа в саму веб-панель (чтобы никто чужой не зашел)
       ME_CONFIG_BASICAUTH_USERNAME: ${MONGO_EXP_USER}
       ME_CONFIG_BASICAUTH_PASSWORD: ${MONGO_EXP_PASS}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192M
 
   redis:
     networks:
       - backend
     image: redis:8.8.6
     restart: unless-stopped
+    logging: *default-logging
+    command:
+      - redis-server
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --save
+      - "900"
+      - "1"
+      - --save
+      - "300"
+      - "10"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
     volumes:
       - redis_data:/data
 
@@ -155,8 +254,10 @@ services:
       WEBSERVER__displayedServerUrls: '{"apiServer":"${CLEARML_BASE_URL}/api","filesServer":"${CLEARML_BASE_URL}/files"}'
 
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
-      - apiserver
+      apiserver:
+        condition: service_started
     # 8443 больше не публикуется: единственная точка входа — haproxy (80/443).
     # Откат: вернуть порты — см. runbook §10.
     networks:
@@ -166,16 +267,11 @@ services:
       - ./nginx/clearml.conf.template:/etc/nginx/clearml.conf.template
 
   async_delete:
-    depends_on:
-      - apiserver
-      - redis
-      - mongo
-      - elasticsearch
-      - s3-gateway
     image: clearml/server:2.4.0
     networks:
       - backend
     restart: unless-stopped
+    logging: *default-logging
     environment:
       CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
       CLEARML_ELASTIC_SERVICE_PORT: 9200
@@ -195,6 +291,22 @@ services:
     volumes:
       - clearml_logs:/var/log/clearml
       - clearml_config:/opt/clearml/config
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192M
+    depends_on:
+      apiserver:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      s3-gateway:
+        condition: service_started
 
 networks:
   backend:
